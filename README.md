@@ -1,16 +1,19 @@
 # ShareX Linux · XFCE Capture
 
-XFCE Capture je neoficiální aplikace pro snímání obrazovky inspirovaná ShareX.
-Je napsaná v Rustu, používá GTK 4 a běží v XFCE pod X11.
+XFCE Capture is an unofficial screenshot tool inspired by ShareX. It runs on
+XFCE under X11 and uses Rust and GTK 4.
 
-**Chceš rychle zkopírovat výřez?** Spusť `xfce-capture --region`, označ oblast
-myší a pusť levé tlačítko. Obrázek můžeš hned vložit přes **Ctrl+V**.
-Pokud chceš nejdřív přidat šipku nebo zakrýt část snímku, při puštění tlačítka
-drž **Shift**. Po úpravách stiskni **Enter**.
+**To copy a screenshot**, run `xfce-capture --region`, drag over the area you
+want, then release the left mouse button. Press **Ctrl+V** to paste the image.
 
-## Sestavení na Arch Linuxu
+**To annotate it first**, hold **Shift** as you release the mouse button.
+Use the toolbar at the top of the screen to add an arrow, highlight text, or
+pixelate part of the image. Press **Enter** to run your selected actions.
 
-Potřebuješ relaci X11, GTK 4.10 nebo novější a Rust s podporou edice 2024.
+## Build on Arch Linux
+
+You'll need an X11 session, GTK 4.10 or later, and a Rust toolchain that
+supports the 2024 edition.
 
 ```bash
 sudo pacman -S --needed base-devel git rust gtk4 curl xclip
@@ -20,8 +23,9 @@ cargo build --release --locked
 ./target/release/xfce-capture
 ```
 
-Pro instalaci do uživatelské nabídky XFCE spusť z kořene projektu tyto příkazy.
-Složka `~/.local/bin` musí být v `PATH` grafické relace.
+To add XFCE Capture to your application menu, run these commands from the
+project directory. Make sure your desktop session includes `~/.local/bin`
+in its `PATH`.
 
 ```bash
 install -Dm755 target/release/xfce-capture ~/.local/bin/xfce-capture
@@ -29,76 +33,81 @@ install -Dm644 icons/xfce-capture.png ~/.local/share/icons/hicolor/256x256/apps/
 install -Dm644 xfce-capture.desktop ~/.local/share/applications/xfce-capture.desktop
 ```
 
-## Spuštění
+## Launch XFCE Capture
 
-| Příkaz | Co otevře |
+| Command | What it opens |
 | --- | --- |
-| `xfce-capture` | Historii snímků, nastavení akcí a správu serverů |
-| `xfce-capture --region` | Výběr obdélníku, elipsy nebo oblasti od ruky |
-| `xfce-capture --fullscreen` | Editor s vybranou celou plochou |
+| `xfce-capture` | Screenshot history, capture settings, and upload hosts |
+| `xfce-capture --region` | A selection overlay with rectangle, ellipse, and freehand tools |
+| `xfce-capture --fullscreen` | The editor with the entire desktop selected |
 
-Pro klávesu **Print** otevři v XFCE **Nastavení → Klávesnice → Klávesové zkratky aplikací**
-a přiřaď jí příkaz `xfce-capture --region`.
+To capture a region with **Print Screen**, open **Settings → Keyboard → Application Shortcuts**
+in XFCE and bind the key to `xfce-capture --region`.
 
-S doplňkem **Status Tray** zůstane po zavření hlavního okna v panelu ikona.
-Levým tlačítkem otevřeš historii, pravým vyvoláš nabídku snímání a ukončení.
+With the XFCE **Status Tray** plugin enabled, closing the main window leaves
+the app running in the panel. Left-click the icon to reopen your history.
+Right-click it to start a capture or quit.
 
-## Co se stane po pořízení snímku
+## Actions after capture
 
-V části **Actions after capture** můžeš zapnout libovolnou kombinaci akcí.
-Při prvním spuštění je zapnuté jen kopírování obrázku.
+You can combine any of the four actions in the sidebar. Only **Copy to
+clipboard** is enabled by default.
 
-| Volba | Výsledek |
+| Action | What it does |
 | --- | --- |
-| **Save to file** | Uloží PNG do složky zvolené přes **Save folder**. |
-| **Upload to host** | Odešle PNG na aktivní server a zobrazí odkaz v historii. |
-| **Copy to clipboard** | Vloží do schránky obrázek. |
-| **Copy file** | Vloží do schránky soubor, který můžeš vložit třeba do Thunaru. |
+| **Save to file** | Saves a PNG in the directory you choose under **Save folder**. |
+| **Upload to host** | Sends the PNG to the selected host and shows the returned link in your history. |
+| **Copy to clipboard** | Copies the image so you can paste it into a chat or image editor. |
+| **Copy file** | Copies a file reference so you can paste the PNG into a file manager such as Thunar. |
 
-Pokud zapneš obě možnosti kopírování, cílová aplikace si vybere formát.
-Bez trvalého uložení odkazuje **Copy file** na soubor v historii.
+When both clipboard actions are enabled, the receiving app chooses the format.
+If **Save to file** is off, **Copy file** points to the cached screenshot.
 
-Historie uchovává posledních 30 snímků a jejich odkazy v
-`~/.cache/xfce-capture/history/` i při vypnutém **Save to file**.
-Tlačítko **Clear history** vymaže mezipaměť. Samostatně uložené soubory zůstanou ve zvolené složce.
+XFCE Capture keeps the last 30 screenshots and their upload links in
+`~/.cache/xfce-capture/history/`, even when **Save to file** is off.
+**Clear history** removes these cached copies. Files saved separately stay in
+your chosen folder.
 
-### Přidání serveru
+### Add an upload host
 
-1. Klikni na **Add host**. Zadej název, adresu endpointu pro HTTP POST a název pole pro soubor v `multipart/form-data`. Výchozí pole je `file`.
-2. Pokud server vyžaduje ověření, vyplň název a hodnotu HTTP hlavičky podle dokumentace serveru.
-3. Pro odpověď s odkazem v prostém textu nebo v JSON poli `url` nech **JSON URL path** prázdné. Pro odpověď `{"data":{"url":"https://example.org/image.png"}}` zadej `data.url`.
-4. Klikni na **Save and select host** a zapni **Upload to host**. Cíl dalších snímků přepneš v seznamu **Upload host**.
+1. Click **Add host**. Enter a name, the HTTP POST endpoint, and the name of the file field in the `multipart/form-data` request. The default field is `file`.
+2. If the host requires authentication, enter the HTTP header name and value specified by the provider.
+3. Leave **JSON URL path** blank if the server returns a plain URL or a top-level JSON field named `url`. For a response like `{"data":{"url":"https://example.org/image.png"}}`, enter `data.url`.
+4. Click **Save and select host**, then enable **Upload to host**. Use the **Upload host** dropdown to switch servers for future captures.
 
-Nastavení včetně autorizačních hlaviček se ukládá v čitelné podobě do
-`~/.config/xfce-capture/settings.json` s právy `0600`. Umístění nastavení
-a historie respektuje `XDG_CONFIG_HOME` a `XDG_CACHE_HOME`.
+The app stores settings, including authentication headers, in plain text in
+`~/.config/xfce-capture/settings.json` with file permissions `0600`.
+It respects `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` for settings and history.
 
-## Klávesy při snímání
+## Capture shortcuts
 
-| Klávesa | Akce |
+| Shortcut | Action |
 | --- | --- |
-| Shift při puštění myši | Ponechat výběr otevřený pro úpravy |
-| Enter | Spustit nastavené akce |
-| Ctrl+C / Ctrl+S | Zkopírovat obrázek / uložit PNG přes dialog |
-| Tab / Ctrl+A | Vrátit se k výběru obdélníku / vybrat celou plochu |
-| Ctrl+Z / Ctrl+Y | Vrátit / zopakovat anotaci |
-| R / E / L / A / F | Obdélník / elipsa / čára / šipka / volná ruka |
-| T / N / H | Text / číslo kroku / zvýraznění |
-| B / P / M | Rozmazání / pixelace / lupa |
-| Esc / pravé tlačítko | Zrušit tah nebo zavřít výběr |
+| Hold Shift while releasing the mouse button | Keep the selection open for editing |
+| Enter | Run the selected capture actions |
+| Ctrl+C / Ctrl+S | Copy the image / open the PNG save dialog |
+| Tab / Ctrl+A | Return to rectangle selection / select the entire desktop |
+| Ctrl+Z / Ctrl+Y | Undo / redo an annotation |
+| R / E / L / A / F | Rectangle / ellipse / line / arrow / freehand |
+| T / N / H | Text / numbered step / highlight |
+| B / P / M | Blur / pixelate / cursor magnifier |
+| Esc / right-click | Cancel the current drag or close the overlay |
 
-V nabídce ozubeného kola můžeš vypnout **Run actions on mouse release**.
-Výběr existujících anotací, vkládání obrázků, samolepky, razítko kurzoru
-a chytrá guma jsou zatím v liště neaktivní.
+To keep the selection open after every drag, open the gear menu and turn off
+**Run actions on mouse release**.
 
-## Licence a původ
+Some toolbar tools are still disabled, including selecting existing annotations,
+inserting images, stickers, cursor stamps, and the smart eraser.
 
-Projekt používá GNU GPL verze 3 nebo novější (`GPL-3.0-or-later`).
-ShareX © 2007–2026 ShareX Team. Autorem sady ikon Fugue je Yusuke Kamiyamane.
+## License and credits
 
-Při distribuci binárek přilož licenci a oznámení autorů a zpřístupni úplný
-odpovídající zdrojový kód daného sestavení včetně potřebných závislostí
-a pokynů k sestavení podle § 6 GPLv3. Pro vydání na GitHubu přilož zdrojový
-archiv ze stejné revize přímo k binárce.
+XFCE Capture is licensed under the GNU General Public License, version 3 or
+later (`GPL-3.0-or-later`). ShareX © 2007–2026 ShareX Team. Yusuke Kamiyamane
+created the Fugue icons.
 
-[Úplný text licence](LICENSE) · [Autoři, zdroje a změny z 19. 12. 2026](NOTICE.md)
+When distributing binaries, include the license and copyright notices and
+make the complete corresponding source available under section 6 of GPLv3.
+For GitHub releases, provide a source archive matching the binary, including
+the required dependencies and build instructions.
+
+[Full license](LICENSE) · [Credits, asset sources, and changes dated December 19, 2026](NOTICE.md)

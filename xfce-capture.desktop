@@ -2,7 +2,6 @@
 Type=Application
 Name=XFCE Capture
 Comment=Capture screenshots and browse recent images
-Comment[cs]=Pořizování snímků obrazovky a prohlížení historie
 Exec=xfce-capture
 Icon=xfce-capture
 Terminal=false
@@ -12,10 +11,8 @@ Actions=Region;Fullscreen;
 
 [Desktop Action Region]
 Name=Capture region
-Name[cs]=Vybrat oblast
 Exec=xfce-capture --region
 
 [Desktop Action Fullscreen]
 Name=Capture fullscreen
-Name[cs]=Celá obrazovka
 Exec=xfce-capture --fullscreen
