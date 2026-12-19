@@ -1,0 +1,195 @@
+.capture-window {
+    background: #000;
+}
+
+.capture-toolbar {
+    color: #e8ebee;
+    background: #19171a;
+    border: 1px solid #2f2c31;
+    padding: 1px 2px;
+}
+
+.capture-toolbar > button,
+.capture-toolbar > menubutton > button {
+    background: transparent;
+    color: #d3dae0;
+    border: 1px solid transparent;
+    border-radius: 0;
+    box-shadow: none;
+    min-width: 14px;
+    min-height: 16px;
+    padding: 0;
+}
+
+.capture-toolbar > button:hover,
+.capture-toolbar > menubutton > button:hover {
+    background: #303238;
+    border-color: #414652;
+}
+
+.capture-toolbar > button:checked {
+    background: #2b3b4c;
+    border-color: #46596c;
+}
+
+.capture-toolbar > button:focus-visible,
+.capture-toolbar > menubutton > button:focus-visible {
+    outline: 1px solid #84bcff;
+    outline-offset: -1px;
+}
+
+.capture-toolbar > button:disabled image {
+    opacity: 0.72;
+}
+
+.capture-toolbar > separator {
+    background: #3a383c;
+    min-width: 1px;
+    margin: 2px;
+}
+
+.capture-toolbar > menubutton > button > box {
+    border-spacing: 1px;
+}
+
+.capture-toolbar > menubutton arrow {
+    min-width: 6px;
+    min-height: 6px;
+}
+
+.capture-status {
+    background: #242831;
+    border-radius: 4px;
+    color: #fff;
+    padding: 6px 10px;
+}
+
+.dashboard {
+    background: #222428;
+    color: #e8ebf0;
+}
+
+.sidebar {
+    background: #2a2d32;
+    border-right: 1px solid #41454d;
+    padding: 18px 10px;
+}
+
+.dashboard .sidebar button {
+    color: #f1f3f5;
+    background: transparent;
+    border: 0;
+    box-shadow: none;
+    padding: 8px 10px;
+}
+
+.dashboard .sidebar button:hover {
+    background: #3b414a;
+}
+
+.section-heading {
+    font-weight: bold;
+    margin-bottom: 8px;
+}
+
+.sidebar .section-heading {
+    margin-left: 10px;
+}
+
+.dashboard-content {
+    padding: 18px;
+}
+
+.dashboard .sidebar button.primary {
+    background: #24598d;
+}
+
+.dashboard .sidebar button.primary:hover {
+    background: #316fa9;
+}
+
+.dashboard .sidebar checkbutton {
+    padding: 5px 8px;
+}
+
+.sidebar separator {
+    margin: 8px 0;
+    background: #42474f;
+}
+
+.sidebar > box:first-child {
+    margin: 0 8px 10px;
+}
+
+.sidebar > box:first-child label {
+    margin: 0;
+    font-size: 16px;
+}
+
+.dashboard-content > box:first-child > .section-heading {
+    font-size: 19px;
+    margin: 0;
+}
+
+.history {
+    background: transparent;
+    color: #e8ebf0;
+}
+
+.history row {
+    padding: 8px 0;
+    border-bottom: 1px solid #35393f;
+}
+
+.history button {
+    background: #30343b;
+    color: #e8ebf0;
+    border: 0;
+    box-shadow: none;
+    padding: 4px;
+    min-width: 28px;
+}
+
+.history button:hover {
+    background: #424a56;
+}
+
+.history row > box > button:not(:first-child) {
+    margin: 24px 0;
+}
+
+.history .section-heading {
+    margin: 0;
+}
+
+.status {
+    color: #bcc7d6;
+}
+
+.link-text {
+    color: #8bc6ff;
+}
+
+.dashboard .sidebar dropdown > button,
+.dashboard-content > box:first-child > button {
+    background: #353a42;
+    color: #e8ebf0;
+    border: 1px solid #494f58;
+    box-shadow: none;
+    padding: 6px 10px;
+}
+
+.dashboard .sidebar dropdown > button:hover,
+.dashboard-content > box:first-child > button:hover {
+    background: #444c58;
+}
+
+.dashboard .sidebar dropdown popover contents,
+.dashboard .sidebar dropdown listview {
+    color: #e8ebf0;
+    background: #30343b;
+}
+
+.dashboard .sidebar dropdown listview row:hover {
+    background: #424a56;
+}

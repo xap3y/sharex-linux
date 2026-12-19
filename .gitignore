@@ -1,0 +1,42 @@
+# Rust build output and local tooling
+/target/
+/dist/
+/.cargo/
+**/*.rs.bk
+*.profraw
+*.profdata
+*.log
+/core
+/core.*
+
+# Local credentials and uploader configurations
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+credentials.*
+secrets.*
+settings.json
+*.sxcu
+/.config/
+/.local/
+
+# Capture history and exports. Keep the application artwork in icons/.
+/.cache/
+/history/
+/[Ss]creenshots/
+/uploads/
+Screenshot_*.png
+*.url
+
+# Editor and desktop files
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
