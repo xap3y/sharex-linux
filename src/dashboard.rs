@@ -6,13 +6,19 @@ use std::time::Duration;
 use gtk::prelude::*;
 use gtk::{Orientation, gdk, gio, glib};
 
-use crate::actions::{self, Host, Settings};
+use crate::actions::{self, Settings};
+use crate::destinations;
 use crate::screen::Result;
+use crate::uploader::Host;
 use crate::{tray, ui};
 
 pub struct Dashboard {
-    window: gtk::ApplicationWindow,
-    settings: RefCell<Settings>,
+    pub(crate) window: gtk::ApplicationWindow,
+    preview: gtk::Picture,
+    gallery: gtk::FlowBox,
+    stack: gtk::Stack,
+    files: RefCell<Vec<std::path::PathBuf>>,
+    pub(crate) settings: RefCell<Settings>,
     hosts: gtk::DropDown,
     folder: gtk::Button,
     status: gtk::Label,
@@ -30,130 +36,249 @@ fn heading(text: &str) -> gtk::Label {
     label
 }
 
-fn button(icon: &str, title: &str) -> gtk::Button {
-    let button = gtk::Button::from_icon_name(icon);
-    button.set_tooltip_text(Some(title));
-    button.update_property(&[gtk::accessible::Property::Label(title)]);
+fn item(text: &str, data: &[u8], arrow: bool) -> gtk::Box {
+    let line = gtk::Box::new(Orientation::Horizontal, 7);
+    let texture = gdk::Texture::from_bytes(&glib::Bytes::from(data)).expect("menu icon");
+    let icon = gtk::Image::from_paintable(Some(&texture));
+    icon.set_pixel_size(16);
+    line.append(&icon);
+    let label = gtk::Label::builder()
+        .label(text)
+        .xalign(0.0)
+        .hexpand(true)
+        .build();
+    line.append(&label);
+    if arrow {
+        line.append(&gtk::Image::from_icon_name("pan-end-symbolic"));
+    }
+    line
+}
+
+macro_rules! art {
+    ($name:literal) => {
+        include_bytes!(concat!("../icons/", $name, ".png"))
+    };
+}
+
+fn command(sidebar: &gtk::Box, text: &str, data: &[u8]) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .child(&item(text, data, false))
+        .build();
+    sidebar.append(&button);
     button
 }
 
-fn row(label: &str, icon: &str) -> gtk::Button {
-    let line = gtk::Box::new(Orientation::Horizontal, 10);
-    line.append(&gtk::Image::from_icon_name(icon));
-    line.append(&gtk::Label::new(Some(label)));
-    gtk::Button::builder().child(&line).build()
+fn menu(sidebar: &gtk::Box, title: &str, data: &[u8]) -> gtk::Box {
+    let popover = gtk::Popover::new();
+    popover.set_has_arrow(false);
+    popover.set_position(gtk::PositionType::Right);
+    let options = gtk::Box::new(Orientation::Vertical, 0);
+    options.add_css_class("options");
+    popover.set_child(Some(&options));
+    let button = gtk::MenuButton::builder()
+        .child(&item(title, data, true))
+        .direction(gtk::ArrowType::Right)
+        .popover(&popover)
+        .build();
+    sidebar.append(&button);
+    options
+}
+
+fn option(menu: &gtk::Box, label: &str) -> gtk::Button {
+    let button = gtk::Button::builder()
+        .child(&gtk::Label::builder().label(label).xalign(0.0).build())
+        .build();
+    button.connect_clicked(|button| {
+        if let Some(popover) = button
+            .ancestor(gtk::Popover::static_type())
+            .and_downcast::<gtk::Popover>()
+        {
+            popover.popdown();
+        }
+    });
+    menu.append(&button);
+    button
 }
 
 impl Dashboard {
     pub fn new(app: &gtk::Application, settings: Settings) -> Rc<Self> {
         let window = gtk::ApplicationWindow::builder()
             .title("XFCE Capture")
-            .default_width(930)
-            .default_height(610)
-            .icon_name("xfce-capture")
+            .default_width(935)
+            .default_height(555)
+            .icon_name("camera-photo")
             .build();
-        window.add_css_class("dashboard");
+        window.add_css_class("classic");
         let layout = gtk::Box::new(Orientation::Horizontal, 0);
         window.set_child(Some(&layout));
-        let sidebar = gtk::Box::new(Orientation::Vertical, 5);
+        let sidebar = gtk::Box::new(Orientation::Vertical, 0);
         sidebar.add_css_class("sidebar");
-        sidebar.set_width_request(245);
+        sidebar.set_width_request(195);
         layout.append(&sidebar);
 
-        let brand = gtk::Box::new(Orientation::Horizontal, 10);
-        let logo = gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!(
-            "../icons/xfce-capture.png"
-        )))
-        .expect("embedded app icon");
-        let image = gtk::Image::from_paintable(Some(&logo));
-        image.set_pixel_size(28);
-        brand.append(&image);
-        brand.append(&heading("XFCE Capture"));
-        sidebar.append(&brand);
-        let region = row("Capture region", "edit-select-all-symbolic");
-        region.add_css_class("primary");
-        region.set_action_name(Some("app.region"));
-        sidebar.append(&region);
-        let fullscreen = row("Capture fullscreen", "view-fullscreen-symbolic");
-        fullscreen.set_action_name(Some("app.fullscreen"));
-        sidebar.append(&fullscreen);
+        let capture = menu(&sidebar, "Capture", art!("legacy/camera"));
+        option(&capture, "Fullscreen").set_action_name(Some("app.fullscreen"));
+        option(&capture, "Region").set_action_name(Some("app.region"));
+        let upload = menu(&sidebar, "Upload", art!("menu/arrow-090"));
+        let upload_file = option(&upload, "Upload image file…");
+        let upload_selected = option(&upload, "Upload selected screenshot");
+        let workflows = menu(&sidebar, "Workflows", art!("menu/categories"));
+        option(&workflows, "Capture region").set_action_name(Some("app.region"));
+        option(&workflows, "Capture full screen").set_action_name(Some("app.fullscreen"));
+        let tools = menu(&sidebar, "Tools", art!("menu/toolbox"));
+        let open = option(&tools, "Image viewer");
+        let copy = option(&tools, "Copy image");
+        let copy_file = option(&tools, "Copy file");
+        let copy_url = option(&tools, "Copy URL");
+        let clear = option(&tools, "Clear history…");
 
         sidebar.append(&gtk::Separator::new(Orientation::Horizontal));
-        sidebar.append(&heading("Actions after capture"));
+        let after = menu(&sidebar, "After capture tasks", art!("menu/image-export"));
+        let after_upload = menu(&sidebar, "After upload tasks", art!("menu/upload-cloud"));
         let checks = [
-            "Save to file",
-            "Upload to host",
-            "Copy to clipboard",
-            "Copy file",
+            "Save image to file",
+            "Upload image to host",
+            "Copy image to clipboard",
+            "Copy file to clipboard",
+            "Copy URL to clipboard",
+            "Open URL",
         ]
         .map(gtk::CheckButton::with_label);
-        for check in &checks {
-            sidebar.append(check);
+        for index in [2, 0, 3, 1] {
+            after.append(&checks[index]);
         }
-        checks[3].set_tooltip_text(Some(
-            "Paste a file into a file manager. Uses the history copy when saving is off.",
-        ));
-        let folder = row("Save folder…", "folder-symbolic");
-        sidebar.append(&folder);
-        sidebar.append(&gtk::Separator::new(Orientation::Horizontal));
-        sidebar.append(&heading("Upload host"));
+        after_upload.append(&checks[4]);
+        after_upload.append(&checks[5]);
+        let destinations = menu(&sidebar, "Destinations", art!("menu/drive-globe"));
+        let title = heading("Image uploader");
+        destinations.append(&title);
         let hosts = gtk::DropDown::from_strings(&[]);
-        hosts.update_property(&[gtk::accessible::Property::Label("Active upload host")]);
-        sidebar.append(&hosts);
-        let manage = gtk::Box::new(Orientation::Horizontal, 4);
-        let add = row("Add host", "list-add-symbolic");
-        let edit = button("document-edit-symbolic", "Edit selected host");
-        let remove = button("user-trash-symbolic", "Remove selected host");
-        manage.append(&add);
-        manage.append(&edit);
-        manage.append(&remove);
-        sidebar.append(&manage);
+        hosts.update_property(&[gtk::accessible::Property::Label("Image uploader")]);
+        destinations.append(&hosts);
+        let manage = option(&destinations, "Custom uploader settings…");
 
-        let space = gtk::Box::new(Orientation::Vertical, 0);
-        space.set_vexpand(true);
-        sidebar.append(&space);
-        let quit = row("Quit", "application-exit-symbolic");
+        sidebar.append(&gtk::Separator::new(Orientation::Horizontal));
+        let application = command(
+            &sidebar,
+            "Application settings…",
+            art!("legacy/wrench-screwdriver"),
+        );
+        let tasks = command(&sidebar, "Task settings…", art!("legacy/gear"));
+        let hotkeys = command(&sidebar, "Hotkey settings…", art!("menu/keyboard"));
+        let providers = command(&sidebar, "Destination settings…", art!("menu/drive-globe"));
+        let custom = command(
+            &sidebar,
+            "Custom uploader settings…",
+            art!("menu/network-cloud"),
+        );
+        sidebar.append(&gtk::Separator::new(Orientation::Horizontal));
+        let directory = command(
+            &sidebar,
+            "Screenshots folder…",
+            art!("legacy/folder-open-image"),
+        );
+        let history_view = command(&sidebar, "History…", art!("menu/application-blog"));
+        let images = command(
+            &sidebar,
+            "Image history…",
+            art!("menu/application-icon-large"),
+        );
+        sidebar.append(&gtk::Separator::new(Orientation::Horizontal));
+        let debug = menu(&sidebar, "Debug", art!("menu/traffic-cone"));
+        let config = option(&debug, "Open configuration folder");
+        let about = command(&sidebar, "About…", art!("menu/crown"));
+        let quit = command(&sidebar, "Exit", art!("legacy/cross"));
         quit.set_action_name(Some("app.quit"));
-        sidebar.append(&quit);
 
-        let content = gtk::Box::new(Orientation::Vertical, 12);
-        content.add_css_class("dashboard-content");
+        let content = gtk::Box::new(Orientation::Vertical, 0);
         content.set_hexpand(true);
         layout.append(&content);
-        let header = gtk::Box::new(Orientation::Horizontal, 8);
-        let title = heading("Recent screenshots");
-        title.set_hexpand(true);
-        header.append(&title);
-        let clear = gtk::Button::with_label("Clear history");
-        header.append(&clear);
-        content.append(&header);
         let history = gtk::ListBox::new();
-        history.set_selection_mode(gtk::SelectionMode::None);
+        history.set_selection_mode(gtk::SelectionMode::Single);
         history.add_css_class("history");
-        let empty = gtk::Label::new(Some("No screenshots yet"));
-        empty.add_css_class("dim-label");
-        history.set_placeholder(Some(&empty));
+        let split = gtk::Paned::new(Orientation::Horizontal);
+        split.set_position(360);
+        let list = gtk::Box::new(Orientation::Vertical, 0);
+        let headings = gtk::Box::new(Orientation::Horizontal, 0);
+        headings.add_css_class("table-head");
+        for (text, width) in [("Filename", 184), ("Status", 74), ("URL", 60)] {
+            let cell = gtk::Label::builder()
+                .label(text)
+                .xalign(0.0)
+                .width_request(width)
+                .build();
+            headings.append(&cell);
+        }
+        list.append(&headings);
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&history)
             .build();
-        content.append(&scroll);
+        list.append(&scroll);
+        split.set_start_child(Some(&list));
+        let preview = gtk::Picture::new();
+        preview.set_can_shrink(true);
+        let frame = gtk::Box::new(Orientation::Vertical, 0);
+        let actions = gtk::Box::new(Orientation::Horizontal, 4);
+        actions.add_css_class("quick-actions");
+        for (label, target) in [
+            ("Open", &open),
+            ("Copy image", &copy),
+            ("Copy file", &copy_file),
+            ("Copy URL", &copy_url),
+        ] {
+            let button = gtk::Button::with_label(label);
+            let target = target.clone();
+            button.connect_clicked(move |_| target.emit_clicked());
+            actions.append(&button);
+        }
+        preview.set_vexpand(true);
+        frame.append(&preview);
+        frame.append(&actions);
+        split.set_end_child(Some(&frame));
+        let stack = gtk::Stack::new();
+        stack.set_vexpand(true);
+        stack.add_named(&split, Some("list"));
+        let gallery = gtk::FlowBox::new();
+        gallery.set_valign(gtk::Align::Start);
+        gallery.set_selection_mode(gtk::SelectionMode::None);
+        gallery.set_min_children_per_line(1);
+        let grid = gtk::ScrolledWindow::builder()
+            .child(&gallery)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        stack.add_named(&grid, Some("grid"));
+        let empty = gtk::Box::new(Orientation::Vertical, 12);
+        empty.set_halign(gtk::Align::Center);
+        empty.set_valign(gtk::Align::Center);
+        for (text, action) in [
+            ("Capture region", "app.region"),
+            ("Capture entire screen", "app.fullscreen"),
+        ] {
+            let button = gtk::Button::with_label(text);
+            button.set_action_name(Some(action));
+            empty.append(&button);
+        }
+        stack.add_named(&empty, Some("empty"));
+        content.append(&stack);
         let status = gtk::Label::new(None);
         status.set_xalign(0.0);
-        status.set_wrap(true);
-        status.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        status.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         status.set_selectable(true);
-        status.set_max_width_chars(65);
         status.add_css_class("status");
         content.append(&status);
-
+        let folder = gtk::Button::with_label("Browse…");
         let dashboard = Rc::new(Self {
             window,
             hosts,
             folder,
             status,
             history,
+            preview,
+            stack,
+            gallery,
+            files: RefCell::new(Vec::new()),
             settings: RefCell::new(settings),
             tray: RefCell::new(None),
             capturing: Cell::new(false),
@@ -162,23 +287,72 @@ impl Dashboard {
         });
         dashboard.sync_settings(true);
         dashboard.bind(app);
+        macro_rules! click {
+            ($button:expr, $view:ident, $body:expr) => {{
+                let weak = Rc::downgrade(&dashboard);
+                $button.connect_clicked(move |_| {
+                    if let Some($view) = weak.upgrade() {
+                        $body;
+                    }
+                });
+            }};
+        }
+        click!(custom, view, destinations::custom(&view));
+        click!(manage, view, destinations::custom(&view));
+        click!(providers, view, destinations::providers(&view));
+        click!(application, view, view.preferences(false));
+        click!(tasks, view, view.preferences(true));
+        click!(hotkeys, view, {
+            if let Err(error) = std::process::Command::new("xfce4-keyboard-settings").spawn() {
+                view.problem(&error.to_string());
+            }
+        });
+        click!(
+            directory,
+            view,
+            view.open_folder(view.settings.borrow().folder.clone())
+        );
+        click!(
+            config,
+            view,
+            view.open_folder(glib::user_config_dir().join("xfce-capture"))
+        );
+        click!(history_view, view, view.show_mode("list"));
+        click!(images, view, view.show_mode("grid"));
+        click!(open, view, view.file_action("open"));
+        click!(copy, view, view.file_action("image"));
+        click!(copy_file, view, view.file_action("file"));
+        click!(copy_url, view, view.file_action("url"));
+        click!(upload_selected, view, view.file_action("upload"));
+        click!(upload_file, view, view.pick_upload());
+        click!(about, view, {
+            gtk::AboutDialog::builder()
+                .transient_for(&view.window)
+                .modal(true)
+                .program_name("XFCE Capture")
+                .version(env!("CARGO_PKG_VERSION"))
+                .logo_icon_name("camera-photo")
+                .license_type(gtk::License::Gpl30)
+                .website("https://github.com/xap3y/sharex-linux")
+                .comments("Screenshot capture for XFCE on X11")
+                .copyright(
+                    "ShareX artwork © 2007–2026 ShareX Team · Fugue icons by Yusuke Kamiyamane",
+                )
+                .build()
+                .present();
+        });
         let weak = Rc::downgrade(&dashboard);
-        add.connect_clicked(move |_| {
+        dashboard.history.connect_row_selected(move |_, row| {
             if let Some(view) = weak.upgrade() {
-                view.edit_host(None);
+                let files = view.files.borrow();
+                let file = row.and_then(|row| files.get(row.index() as usize));
+                view.preview.set_filename(file);
             }
         });
         let weak = Rc::downgrade(&dashboard);
-        edit.connect_clicked(move |_| {
+        dashboard.history.connect_row_activated(move |_, _| {
             if let Some(view) = weak.upgrade() {
-                let active = view.settings.borrow().active;
-                view.edit_host(Some(active));
-            }
-        });
-        let weak = Rc::downgrade(&dashboard);
-        remove.connect_clicked(move |_| {
-            if let Some(view) = weak.upgrade() {
-                view.remove_host();
+                view.file_action("open");
             }
         });
         let weak = Rc::downgrade(&dashboard);
@@ -225,15 +399,19 @@ impl Dashboard {
                 let enabled = check.is_active();
                 if index == 1 && enabled && view.settings.borrow().host().is_none() {
                     view.sync_settings(false);
-                    view.message("Add an upload host first, then enable Upload to host.");
-                    view.edit_host(None);
+                    view.message(
+                        "Configure an image uploader first, then enable Upload image to host.",
+                    );
+                    destinations::custom(&view);
                     return;
                 }
                 view.change(|settings| match index {
                     0 => settings.save = enabled,
                     1 => settings.upload = enabled,
                     2 => settings.copy_image = enabled,
-                    _ => settings.copy_file = enabled,
+                    3 => settings.copy_file = enabled,
+                    4 => settings.copy_url = enabled,
+                    _ => settings.open_url = enabled,
                 });
             });
         }
@@ -286,6 +464,8 @@ impl Dashboard {
             settings.upload,
             settings.copy_image,
             settings.copy_file,
+            settings.copy_url,
+            settings.open_url,
         ]) {
             button.set_active(value);
         }
@@ -309,7 +489,7 @@ impl Dashboard {
         self.updating.set(false);
     }
 
-    fn change(&self, edit: impl FnOnce(&mut Settings)) -> bool {
+    pub(crate) fn change(&self, edit: impl FnOnce(&mut Settings)) -> bool {
         let mut settings = self.settings.borrow().clone();
         edit(&mut settings);
         let result = settings.persist();
@@ -350,128 +530,6 @@ impl Dashboard {
                 callback(&view);
             }
         });
-    }
-
-    fn remove_host(self: &Rc<Self>) {
-        let settings = self.settings.borrow();
-        let Some(host) = settings.host() else {
-            self.message("No host selected");
-            return;
-        };
-        let index = settings.active;
-        self.confirm(
-            &format!("Remove {} and disable automatic upload?", host.name),
-            "Remove",
-            move |view| {
-                view.change(|settings| {
-                    settings.hosts.remove(index);
-                    settings.active = index.min(settings.hosts.len().saturating_sub(1));
-                    settings.upload = false;
-                });
-            },
-        );
-    }
-
-    fn edit_host(self: &Rc<Self>, index: Option<usize>) {
-        let host = match index {
-            Some(i) => {
-                let Some(host) = self.settings.borrow().hosts.get(i).cloned() else {
-                    self.message("Add a host first");
-                    return;
-                };
-                host
-            }
-            None => Host {
-                field: "file".into(),
-                ..Host::default()
-            },
-        };
-        let dialog = gtk::Window::builder()
-            .title(if index.is_some() {
-                "Edit upload host"
-            } else {
-                "Add upload host"
-            })
-            .transient_for(&self.window)
-            .modal(true)
-            .default_width(460)
-            .build();
-        let form = gtk::Box::new(Orientation::Vertical, 6);
-        form.add_css_class("dashboard-content");
-        dialog.set_child(Some(&form));
-        let input = |label: &str, value: &str, hint: &str| {
-            let title = gtk::Label::new(Some(label));
-            title.set_xalign(0.0);
-            let entry = gtk::Entry::builder()
-                .text(value)
-                .placeholder_text(hint)
-                .build();
-            title.set_mnemonic_widget(Some(&entry));
-            form.append(&title);
-            form.append(&entry);
-            entry
-        };
-        let name = input("Host name", &host.name, "My image host");
-        let url = input("Upload URL · POST", &host.url, "https://example.com/upload");
-        let field = input("Multipart file field", &host.field, "file");
-        let header = input("HTTP header · optional", &host.header, "Authorization");
-        let value = input("Header value", &host.value, "Bearer …");
-        value.set_visibility(false);
-        let path = input(
-            "JSON URL path · optional",
-            &host.response_path,
-            "data.url or blank for plain URL / url",
-        );
-        let error = gtk::Label::new(None);
-        error.set_wrap(true);
-        error.add_css_class("error");
-        form.append(&error);
-        let save = gtk::Button::with_label("Save and select host");
-        save.add_css_class("suggested-action");
-        form.append(&save);
-        let weak = Rc::downgrade(self);
-        let modal = dialog.downgrade();
-        save.connect_clicked(move |_| {
-            let Some(view) = weak.upgrade() else { return };
-            let host = Host {
-                name: name.text().trim().into(),
-                url: url.text().trim().into(),
-                field: field.text().trim().into(),
-                header: header.text().trim().into(),
-                value: value.text().trim().into(),
-                response_path: path.text().trim().into(),
-            };
-            if let Err(problem) = host.validate() {
-                error.set_label(&problem.to_string());
-                return;
-            }
-            if view
-                .settings
-                .borrow()
-                .hosts
-                .iter()
-                .enumerate()
-                .any(|(i, other)| Some(i) != index && other.name.eq_ignore_ascii_case(&host.name))
-            {
-                error.set_label("This host name is already in use.");
-                return;
-            }
-            if view.change(|settings| {
-                if let Some(i) = index {
-                    settings.hosts[i] = host;
-                } else {
-                    settings.hosts.push(host);
-                    settings.active = settings.hosts.len() - 1;
-                }
-            }) {
-                if let Some(dialog) = modal.upgrade() {
-                    dialog.close();
-                }
-            } else {
-                error.set_label(&view.status.text());
-            }
-        });
-        dialog.present();
     }
 
     fn open(&self, app: &gtk::Application) {
@@ -615,6 +673,8 @@ impl Dashboard {
             .expect("running application")
             .hold();
         let label = host.name.clone();
+        let copy_url = self.settings.borrow().copy_url;
+        let open_url = self.settings.borrow().open_url;
         let state = self.clone();
         glib::spawn_future_local(async move {
             let result = gio::spawn_blocking(move || {
@@ -622,7 +682,22 @@ impl Dashboard {
             })
             .await;
             match result {
-                Ok(Ok(url)) => {
+                Ok(Ok(upload)) => {
+                    let url = upload.url;
+                    if copy_url && let Err(error) = actions::copy_url(&url) {
+                        state.problem(&format!("Cannot copy upload URL: {error}"));
+                    }
+                    if open_url {
+                        gtk::UriLauncher::new(&url).launch(
+                            None::<&gtk::Window>,
+                            gio::Cancellable::NONE,
+                            |result| {
+                                if let Err(error) = result {
+                                    eprintln!("Cannot open URL: {error}");
+                                }
+                            },
+                        );
+                    }
                     state.message(&format!("{label}  ·  {url}"));
                     if let Some(file) = cached {
                         if let Err(error) = actions::remember_url(&file, &url) {
@@ -638,12 +713,164 @@ impl Dashboard {
         });
     }
 
+    fn preferences(self: &Rc<Self>, tasks: bool) {
+        let title = if tasks {
+            "Task settings"
+        } else {
+            "Application settings"
+        };
+        let window = gtk::Window::builder()
+            .title(format!("XFCE Capture - {title}"))
+            .transient_for(&self.window)
+            .modal(true)
+            .default_width(605)
+            .default_height(360)
+            .build();
+        window.add_css_class("classic");
+        let body = gtk::Box::new(Orientation::Horizontal, 12);
+        body.add_css_class("inset");
+        let pages = gtk::Stack::new();
+        pages.set_hexpand(true);
+        let side = gtk::StackSidebar::new();
+        side.set_stack(&pages);
+        side.set_width_request(165);
+        body.append(&side);
+        body.append(&pages);
+        let paths = gtk::Box::new(Orientation::Vertical, 8);
+        let browse = gtk::Button::with_label("Browse…");
+        let weak = Rc::downgrade(self);
+        browse.connect_clicked(move |_| {
+            if let Some(view) = weak.upgrade() {
+                view.folder.emit_clicked();
+            }
+        });
+        paths.append(&heading("Screenshots folder"));
+        let location = gtk::Label::builder()
+            .xalign(0.0)
+            .wrap(true)
+            .selectable(true)
+            .build();
+        self.folder
+            .bind_property("tooltip-text", &location, "label")
+            .sync_create()
+            .build();
+        paths.append(&location);
+        paths.append(&browse);
+        if !tasks {
+            pages.add_titled(&paths, Some("paths"), "Paths");
+        }
+        for (start, end, title) in [(0, 4, "After capture tasks"), (4, 6, "After upload tasks")] {
+            let group = gtk::Box::new(Orientation::Vertical, 8);
+            group.append(&heading(title));
+            for check in &self.checks[start..end] {
+                let mirror =
+                    gtk::CheckButton::with_label(check.label().as_deref().unwrap_or_default());
+                check
+                    .bind_property("active", &mirror, "active")
+                    .bidirectional()
+                    .sync_create()
+                    .build();
+                group.append(&mirror);
+            }
+            pages.add_titled(&group, Some(title), title);
+        }
+        if tasks {
+            pages.add_titled(&paths, Some("paths"), "Paths");
+        }
+        window.set_child(Some(&body));
+        window.present();
+    }
+
+    fn show_mode(&self, mode: &str) {
+        self.stack
+            .set_visible_child_name(if self.files.borrow().is_empty() {
+                "empty"
+            } else {
+                mode
+            });
+    }
+
+    fn open_folder(&self, folder: std::path::PathBuf) {
+        if let Err(error) = std::fs::create_dir_all(&folder) {
+            self.problem(&error.to_string());
+            return;
+        }
+        self.launch(&folder);
+    }
+
+    fn launch(&self, path: &Path) {
+        let status = self.status.downgrade();
+        gtk::FileLauncher::new(Some(&gio::File::for_path(path))).launch(
+            Some(&self.window),
+            gio::Cancellable::NONE,
+            move |result| {
+                if let Err(error) = result
+                    && let Some(status) = status.upgrade()
+                {
+                    status.set_label(&error.to_string());
+                }
+            },
+        );
+    }
+
+    fn file_action(self: &Rc<Self>, action: &str) {
+        let Some(row) = self.history.selected_row() else {
+            self.message("Select a screenshot first.");
+            return;
+        };
+        let file = self.files.borrow()[row.index() as usize].clone();
+        let result = match action {
+            "open" => return self.launch(&file),
+            "upload" => return self.upload_file(&file, true),
+            "file" => actions::copy(None, Some(&file)),
+            "image" => std::fs::read(&file)
+                .map_err(Into::into)
+                .and_then(|bytes| actions::copy(Some(&bytes), None)),
+            _ => match std::fs::read_to_string(file.with_extension("url")) {
+                Ok(url) => actions::copy_url(&url),
+                Err(_) => Err("This screenshot has no upload URL.".into()),
+            },
+        };
+        self.report(result, "Copied to clipboard");
+    }
+
+    fn pick_upload(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder().title("Upload PNG image").build();
+        let weak = Rc::downgrade(self);
+        dialog.open(Some(&self.window), gio::Cancellable::NONE, move |result| {
+            if let Some(view) = weak.upgrade()
+                && let Ok(file) = result
+                && let Some(path) = file.path()
+            {
+                view.upload_file(&path, false);
+            }
+        });
+    }
+
+    fn upload_file(self: &Rc<Self>, file: &Path, cached: bool) {
+        let Some(host) = self.settings.borrow().host().cloned() else {
+            self.message("Configure an image uploader first.");
+            return;
+        };
+        let bytes = match std::fs::read(file) {
+            Ok(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") => bytes,
+            _ => {
+                self.message("Choose a readable PNG file.");
+                return;
+            }
+        };
+        let name = file
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
+        self.message(&format!("Uploading to {}…", host.name));
+        self.upload(host, name, bytes, cached.then(|| file.to_owned()));
+    }
+
     fn refresh(&self) {
         if !self.window.is_visible() {
             return;
-        }
-        while let Some(row) = self.history.row_at_index(0) {
-            self.history.remove(&row);
         }
         let files = match actions::recent() {
             Ok(files) => files,
@@ -652,96 +879,60 @@ impl Dashboard {
                 return;
             }
         };
-        for file in files.iter().take(30) {
-            self.history.append(&self.history_row(file));
+        let grid = self.stack.visible_child_name().as_deref() == Some("grid");
+        while let Some(row) = self.history.row_at_index(0) {
+            self.history.remove(&row);
         }
-    }
-
-    fn history_row(&self, file: &Path) -> gtk::Box {
-        let line = gtk::Box::new(Orientation::Horizontal, 12);
-        let preview = gtk::Picture::new();
-        preview.set_size_request(126, 78);
-        if let Ok(image) = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(file, 126, 78, true) {
-            preview.set_pixbuf(Some(&image));
+        while let Some(child) = self.gallery.child_at_index(0) {
+            self.gallery.remove(&child);
         }
-        let open = gtk::Button::builder()
-            .child(&preview)
-            .tooltip_text("Open screenshot")
-            .build();
-        let source = gio::File::for_path(file);
-        let status = self.status.downgrade();
-        open.connect_clicked(move |_| {
-            let status = status.clone();
-            gtk::FileLauncher::new(Some(&source)).launch(
-                None::<&gtk::Window>,
-                gio::Cancellable::NONE,
-                move |result| {
-                    if let Err(error) = result
-                        && let Some(status) = status.upgrade()
-                    {
-                        status.set_label(&error.to_string());
-                    }
-                },
-            );
-        });
-        line.append(&open);
-        let details = gtk::Box::new(Orientation::Vertical, 6);
-        details.set_valign(gtk::Align::Center);
-        details.set_hexpand(true);
-        let name = file.file_stem().unwrap_or_default().to_string_lossy();
-        let stamp = name.trim_start_matches("Screenshot_");
-        let text = if let Some((date, time)) = stamp.split_once('_') {
-            format!(
-                "{}   {}",
-                date,
-                time.split('_').next().unwrap_or_default().replace('-', ":")
-            )
-        } else {
-            stamp.to_owned()
-        };
-        let title = heading(&text);
-        details.append(&title);
-        line.append(&details);
-        if let Ok(url) = std::fs::read_to_string(file.with_extension("url")) {
-            let link = gtk::Label::new(Some(&url));
-            link.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-            link.set_max_width_chars(32);
-            link.set_xalign(0.0);
-            link.set_selectable(true);
-            link.set_tooltip_text(Some(&url));
-            link.add_css_class("link-text");
-            details.append(&link);
-            let copy = gtk::Button::with_label("Copy URL");
-            copy.connect_clicked(move |button| button.clipboard().set_text(&url));
-            line.append(&copy);
-        }
-        for (image, icon, label) in [
-            (true, "edit-copy-symbolic", "Copy image"),
-            (false, "folder-symbolic", "Copy file"),
-        ] {
-            let copy = button(icon, label);
-            let path = file.to_owned();
-            let status = self.status.downgrade();
-            copy.connect_clicked(move |_| {
-                let result = if image {
-                    std::fs::read(&path)
-                        .map_err(Into::into)
-                        .and_then(|data| actions::copy(Some(&data), None))
-                } else {
-                    actions::copy(None, Some(&path))
-                };
-                if let Some(status) = status.upgrade() {
-                    match result {
-                        Ok(()) => {
-                            status.set_label(if image { "Image copied" } else { "File copied" })
-                        }
-                        Err(error) => status.set_label(&error.to_string()),
-                    }
+        for (index, file) in files.iter().enumerate() {
+            let line = gtk::Box::new(Orientation::Horizontal, 0);
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            let url = std::fs::read_to_string(file.with_extension("url")).unwrap_or_default();
+            let state = if url.is_empty() {
+                "Captured"
+            } else {
+                "Uploaded"
+            };
+            for (text, width) in [(name.as_ref(), 184), (state, 74), (url.as_str(), 60)] {
+                let cell = gtk::Label::builder()
+                    .label(text)
+                    .width_request(width)
+                    .max_width_chars(1)
+                    .ellipsize(gtk::pango::EllipsizeMode::Middle)
+                    .xalign(0.0)
+                    .hexpand(width == 60)
+                    .tooltip_text(text)
+                    .build();
+                line.append(&cell);
+            }
+            self.history.append(&line);
+            let preview = gtk::Picture::new();
+            preview.set_size_request(155, 102);
+            if let Ok(image) = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(file, 155, 102, true) {
+                preview.set_pixbuf(Some(&image));
+            }
+            let tile = gtk::Button::builder()
+                .child(&preview)
+                .tooltip_text(name.as_ref())
+                .build();
+            let history = self.history.downgrade();
+            let stack = self.stack.downgrade();
+            tile.connect_clicked(move |_| {
+                if let Some(history) = history.upgrade()
+                    && let Some(stack) = stack.upgrade()
+                {
+                    history.select_row(history.row_at_index(index as i32).as_ref());
+                    stack.set_visible_child_name("list");
                 }
             });
-            line.append(&copy);
+            self.gallery.insert(&tile, -1);
         }
-        line
+        self.files.replace(files);
+        self.history
+            .select_row(self.history.row_at_index(0).as_ref());
+        self.show_mode(if grid { "grid" } else { "list" });
     }
 
     fn report(&self, result: Result<()>, success: &str) {

@@ -1,9 +1,11 @@
 mod actions;
 mod dashboard;
+mod destinations;
 mod editor;
 mod screen;
 mod tray;
 mod ui;
+mod uploader;
 
 use std::cell::OnceCell;
 
@@ -39,7 +41,7 @@ fn main() -> glib::ExitCode {
             .and_downcast::<gdk_x11::X11Display>()
             .expect("GTK must be running on X11");
         display.set_surface_scale(1);
-        gtk::Window::set_default_icon_name("xfce-capture");
+        gtk::Window::set_default_icon_name("camera-photo");
         let style = gtk::CssProvider::new();
         style.load_from_data(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(

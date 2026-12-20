@@ -64,132 +64,136 @@
     padding: 6px 10px;
 }
 
-.dashboard {
-    background: #222428;
-    color: #e8ebf0;
+.classic,
+.classic popover contents,
+.classic list,
+.classic listview,
+.classic textview text,
+.classic viewport {
+    background: #212126;
+    color: #ececf0;
+    font-family: "Segoe UI", "Noto Sans", sans-serif;
+    font-size: 13px;
 }
 
-.sidebar {
-    background: #2a2d32;
-    border-right: 1px solid #41454d;
-    padding: 18px 10px;
+.classic .sidebar {
+    background: #27272c;
+    border-right: 1px solid #101014;
+    padding: 3px 4px;
 }
 
-.dashboard .sidebar button {
-    color: #f1f3f5;
-    background: transparent;
-    border: 0;
+.classic button,
+.classic entry {
+    background: #303037;
+    color: #f0f0f4;
+    border: 1px solid #515158;
+    border-radius: 2px;
     box-shadow: none;
-    padding: 8px 10px;
+    text-shadow: none;
+    min-height: 22px;
+    padding: 1px 6px;
 }
 
-.dashboard .sidebar button:hover {
-    background: #3b414a;
+.classic entry {
+    background: #19191d;
 }
 
-.section-heading {
+.classic entry:focus {
+    border-color: #589ddf;
+}
+
+.classic .sidebar > button,
+.classic .sidebar > menubutton > button,
+.classic .options > button {
+    background: transparent;
+    border: 1px solid transparent;
+    padding: 1px 5px;
+    min-height: 22px;
+}
+
+.classic button:hover,
+.classic .sidebar > button:hover,
+.classic .sidebar > menubutton > button:hover,
+.classic .sidebar > menubutton > button:checked,
+.classic .options > button:hover,
+.classic .options checkbutton:hover,
+.classic row:hover {
+    background: #383b43;
+    border-color: #555862;
+}
+
+.classic .sidebar separator {
+    min-height: 1px;
+    margin: 4px 1px;
+    background: #45454c;
+}
+
+.classic .options {
+    padding: 3px;
+    min-width: 198px;
+}
+
+.classic .options checkbutton {
+    padding: 4px 6px;
+}
+
+.classic .inset {
+    padding: 9px;
+}
+
+.classic .section-heading {
     font-weight: bold;
-    margin-bottom: 8px;
+    margin: 5px 0;
 }
 
-.sidebar .section-heading {
-    margin-left: 10px;
+.classic .table-head {
+    background: #313137;
+    border-bottom: 1px solid #121217;
 }
 
-.dashboard-content {
-    padding: 18px;
+.classic .table-head label,
+.classic .history row label {
+    padding: 4px 5px;
+    border-right: 1px solid #44444b;
 }
 
-.dashboard .sidebar button.primary {
-    background: #24598d;
+.classic .history row {
+    padding: 0;
 }
 
-.dashboard .sidebar button.primary:hover {
-    background: #316fa9;
+.classic .inset list row {
+    padding: 2px 3px;
 }
 
-.dashboard .sidebar checkbutton {
-    padding: 5px 8px;
+.classic .inset scrolledwindow {
+    border: 1px solid #45454c;
 }
 
-.sidebar separator {
-    margin: 8px 0;
-    background: #42474f;
+.classic row:selected,
+.classic row:selected:hover {
+    background: #32577a;
+    color: white;
 }
 
-.sidebar > box:first-child {
-    margin: 0 8px 10px;
+.classic notebook > stack {
+    background: #212126;
+    color: #ececf0;
 }
 
-.sidebar > box:first-child label {
-    margin: 0;
-    font-size: 16px;
-}
-
-.dashboard-content > box:first-child > .section-heading {
-    font-size: 19px;
-    margin: 0;
-}
-
-.history {
-    background: transparent;
-    color: #e8ebf0;
-}
-
-.history row {
-    padding: 8px 0;
-    border-bottom: 1px solid #35393f;
-}
-
-.history button {
-    background: #30343b;
-    color: #e8ebf0;
-    border: 0;
-    box-shadow: none;
+.classic notebook header,
+.classic notebook tab,
+.classic .quick-actions,
+.classic .status {
+    background: #28282d;
+    color: #e2e2e7;
     padding: 4px;
-    min-width: 28px;
 }
 
-.history button:hover {
-    background: #424a56;
+.classic .status {
+    border-top: 1px solid #44444b;
+    min-height: 18px;
 }
 
-.history row > box > button:not(:first-child) {
-    margin: 24px 0;
-}
-
-.history .section-heading {
-    margin: 0;
-}
-
-.status {
-    color: #bcc7d6;
-}
-
-.link-text {
-    color: #8bc6ff;
-}
-
-.dashboard .sidebar dropdown > button,
-.dashboard-content > box:first-child > button {
-    background: #353a42;
-    color: #e8ebf0;
-    border: 1px solid #494f58;
-    box-shadow: none;
-    padding: 6px 10px;
-}
-
-.dashboard .sidebar dropdown > button:hover,
-.dashboard-content > box:first-child > button:hover {
-    background: #444c58;
-}
-
-.dashboard .sidebar dropdown popover contents,
-.dashboard .sidebar dropdown listview {
-    color: #e8ebf0;
-    background: #30343b;
-}
-
-.dashboard .sidebar dropdown listview row:hover {
-    background: #424a56;
+.classic .quick-actions button {
+    min-height: 24px;
 }

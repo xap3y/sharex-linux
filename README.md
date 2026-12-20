@@ -29,7 +29,6 @@ in its `PATH`.
 
 ```bash
 install -Dm755 target/release/xfce-capture ~/.local/bin/xfce-capture
-install -Dm644 icons/xfce-capture.png ~/.local/share/icons/hicolor/256x256/apps/xfce-capture.png
 install -Dm644 xfce-capture.desktop ~/.local/share/applications/xfce-capture.desktop
 ```
 
@@ -48,36 +47,45 @@ With the XFCE **Status Tray** plugin enabled, closing the main window leaves
 the app running in the panel. Left-click the icon to reopen your history.
 Right-click it to start a capture or quit.
 
-## Actions after capture
+## Capture and upload tasks
 
-You can combine any of the four actions in the sidebar. Only **Copy to
-clipboard** is enabled by default.
+Open **After capture tasks** in the sidebar to choose what happens after a
+capture. **Copy image to clipboard** is enabled by default.
 
 | Action | What it does |
 | --- | --- |
-| **Save to file** | Saves a PNG in the directory you choose under **Save folder**. |
-| **Upload to host** | Sends the PNG to the selected host and shows the returned link in your history. |
-| **Copy to clipboard** | Copies the image so you can paste it into a chat or image editor. |
-| **Copy file** | Copies a file reference so you can paste the PNG into a file manager such as Thunar. |
+| **Save image to file** | Saves a PNG to the folder configured under **Application settings → Paths**. |
+| **Upload image to host** | Uses the image uploader chosen under **Destinations**. |
+| **Copy image to clipboard** | Copies PNG pixels for pasting into chats or editors. |
+| **Copy file to clipboard** | Copies a reference for pasting into a file manager. Uses the cached screenshot when file saving is off. |
 
 When both clipboard actions are enabled, the receiving app chooses the format.
-If **Save to file** is off, **Copy file** points to the cached screenshot.
+**After upload tasks** can open the returned URL or copy it to the clipboard.
+Copying the URL replaces the earlier clipboard contents when the upload finishes.
 
-XFCE Capture keeps the last 30 screenshots and their upload links in
-`~/.cache/xfce-capture/history/`, even when **Save to file** is off.
-**Clear history** removes these cached copies. Files saved separately stay in
-your chosen folder.
+The filename list and image preview show the last 30 screenshots and upload
+links in `~/.cache/xfce-capture/history/`. Use **Image history** for thumbnails
+or **Tools → Clear history** to remove cached copies.
 
-### Add an upload host
+## Upload destinations
 
-1. Click **Add host**. Enter a name, the HTTP POST endpoint, and the name of the file field in the `multipart/form-data` request. The default field is `file`.
-2. If the host requires authentication, enter the HTTP header name and value specified by the provider.
-3. Leave **JSON URL path** blank if the server returns a plain URL or a top-level JSON field named `url`. For a response like `{"data":{"url":"https://example.org/image.png"}}`, enter `data.url`.
-4. Click **Save and select host**, then enable **Upload to host**. Use the **Upload host** dropdown to switch servers for future captures.
+- **Destination settings** includes Imgur with a user-supplied Client ID,
+  Chevereto with a server URL and API key, and vgy.me with an optional user key.
+- **Custom uploader settings** manages profiles and imports or exports compatible
+  ShareX `.sxcu` files. It supports POST, PUT, and PATCH with multipart or raw
+  PNG bodies, along with URL parameters and HTTP headers.
+- **Destinations → Image uploader** selects the profile used for new captures
+  and manual uploads.
 
-The app stores settings, including authentication headers, in plain text in
-`~/.config/xfce-capture/settings.json` with file permissions `0600`.
-It respects `XDG_CONFIG_HOME` and `XDG_CACHE_HOME` for settings and history.
+A custom profile can use `{response}` for a plain-text URL or
+`{json:data.url}` to read a URL from a JSON response. **Test…** previews
+response parsing locally. **Test image upload** sends a sample PNG to the
+selected endpoint.
+
+Existing XFCE Capture profiles load automatically. Settings and exported
+profiles contain authentication values in plain text. The application stores
+settings at `~/.config/xfce-capture/settings.json` with file permissions
+`0600`. It respects `XDG_CONFIG_HOME` and `XDG_CACHE_HOME`.
 
 ## Capture shortcuts
 

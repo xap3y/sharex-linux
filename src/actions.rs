@@ -1,11 +1,10 @@
+use crate::uploader::Host;
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
-use curl::easy::{Easy, Form, List};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 use serde::{Deserialize, Serialize};
@@ -19,6 +18,8 @@ pub struct Settings {
     pub upload: bool,
     pub copy_image: bool,
     pub copy_file: bool,
+    pub copy_url: bool,
+    pub open_url: bool,
     pub folder: PathBuf,
     pub hosts: Vec<Host>,
     pub active: usize,
@@ -31,6 +32,8 @@ impl Default for Settings {
             upload: false,
             copy_image: true,
             copy_file: false,
+            copy_url: false,
+            open_url: false,
             folder: glib::user_special_dir(glib::UserDirectory::Pictures)
                 .unwrap_or_else(glib::home_dir)
                 .join("Screenshots"),
@@ -68,8 +71,9 @@ impl Settings {
             }
             Err(error) => return Err(error.into()),
         };
-        let settings: Self = serde_json::from_slice(&data)?;
-        for host in &settings.hosts {
+        let mut settings: Self = serde_json::from_slice(&data)?;
+        for host in &mut settings.hosts {
+            host.migrate();
             host.validate()?;
         }
         Ok(settings)
@@ -81,101 +85,6 @@ impl Settings {
 
     pub fn host(&self) -> Option<&Host> {
         self.hosts.get(self.active)
-    }
-}
-
-#[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Host {
-    pub name: String,
-    pub url: String,
-    pub field: String,
-    pub header: String,
-    pub value: String,
-    pub response_path: String,
-}
-
-fn web_url(url: &str) -> bool {
-    glib::Uri::parse(url, glib::UriFlags::NONE).is_ok_and(|uri| {
-        matches!(uri.scheme().as_str(), "http" | "https")
-            && uri.host().is_some_and(|host| !host.is_empty())
-            && uri.userinfo().is_none()
-            && !url.contains(['\r', '\n', '\\', ' '])
-    })
-}
-
-impl Host {
-    pub fn validate(&self) -> Result<()> {
-        if self.name.is_empty() || !web_url(&self.url) {
-            return Err("Enter a host name and a valid HTTP or HTTPS upload URL.".into());
-        }
-        if self.field.is_empty() || self.field.contains(['"', '\r', '\n']) {
-            return Err("Enter the multipart file field name.".into());
-        }
-        if self.header.is_empty() != self.value.is_empty()
-            || !self
-                .header
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || self.value.contains(['\r', '\n'])
-        {
-            return Err(
-                "Enter both the HTTP header name and its value, or leave both blank.".into(),
-            );
-        }
-        Ok(())
-    }
-
-    pub fn send(&self, name: &str, png: Vec<u8>) -> Result<String> {
-        self.validate()?;
-        let mut client = Easy::new();
-        client.url(&self.url)?;
-        client.connect_timeout(Duration::from_secs(10))?;
-        client.timeout(Duration::from_secs(60))?;
-        if !self.header.is_empty() {
-            let mut headers = List::new();
-            headers.append(&format!("{}: {}", self.header, self.value))?;
-            client.http_headers(headers)?;
-        }
-        let mut form = Form::new();
-        form.part(&self.field)
-            .buffer(name, png)
-            .content_type("image/png")
-            .add()?;
-        client.httppost(form)?;
-        let mut response = Vec::new();
-        {
-            let mut transfer = client.transfer();
-            transfer.write_function(|chunk| {
-                if response.len() + chunk.len() > 1024 * 1024 {
-                    return Ok(0);
-                }
-                response.extend_from_slice(chunk);
-                Ok(chunk.len())
-            })?;
-            transfer.perform()?;
-        }
-        let code = client.response_code()?;
-        if !(200..300).contains(&code) {
-            return Err(format!("HTTP {code}").into());
-        }
-        let body = std::str::from_utf8(&response)?.trim();
-        if self.response_path.is_empty() && web_url(body) {
-            return Ok(body.to_owned());
-        }
-        let json: serde_json::Value =
-            serde_json::from_str(body).map_err(|_| "Upload accepted, but no URL was returned.")?;
-        let path = if self.response_path.is_empty() {
-            "url"
-        } else {
-            &self.response_path
-        };
-        path.split('.')
-            .try_fold(&json, |value, key| value.get(key))
-            .and_then(|value| value.as_str())
-            .filter(|url| web_url(url))
-            .map(str::to_owned)
-            .ok_or_else(|| format!("Upload accepted, but no URL was found at {path}.").into())
     }
 }
 
@@ -267,6 +176,14 @@ pub fn copy(png: Option<&[u8]>, file: Option<&Path>) -> Result<()> {
         (None, Some(uri)) => ("text/uri-list", uri.as_bytes()),
         (None, None) => return Ok(()),
     };
+    copy_bytes(mime, data)
+}
+
+pub fn copy_url(url: &str) -> Result<()> {
+    copy_bytes("UTF8_STRING", url.as_bytes())
+}
+
+fn copy_bytes(mime: &str, data: &[u8]) -> Result<()> {
     let mut child = Command::new("xclip")
         .args(["-selection", "clipboard", "-t", mime, "-in"])
         .stdin(Stdio::piped())
