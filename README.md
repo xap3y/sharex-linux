@@ -39,6 +39,7 @@ install -Dm644 xfce-capture.desktop ~/.local/share/applications/xfce-capture.des
 | `xfce-capture` | Screenshot history, capture settings, and upload hosts |
 | `xfce-capture --region` | A selection overlay with rectangle, ellipse, and freehand tools |
 | `xfce-capture --fullscreen` | The editor with the entire desktop selected |
+| `xfce-capture --tray` | Only the panel icon, without a window |
 
 To capture a region with **Print Screen**, open **Settings → Keyboard → Application Shortcuts**
 in XFCE and bind the key to `xfce-capture --region`.
@@ -46,6 +47,9 @@ in XFCE and bind the key to `xfce-capture --region`.
 With the XFCE **Status Tray** plugin enabled, closing the main window leaves
 the app running in the panel. Left-click the icon to reopen your history.
 Right-click it to start a capture or quit.
+
+To start the app in the panel at login, open **Settings → Session and Startup →
+Application Autostart** and add the command `xfce-capture --tray`.
 
 ## Capture and upload tasks
 
@@ -63,9 +67,16 @@ When both clipboard actions are enabled, the receiving app chooses the format.
 **After upload tasks** can open the returned URL or copy it to the clipboard.
 Copying the URL replaces the earlier clipboard contents when the upload finishes.
 
-The filename list and image preview show the last 30 screenshots and upload
-links in `~/.cache/xfce-capture/history/`. Use **Image history** for thumbnails
-or **Tools → Clear history** to remove cached copies.
+After each capture, a preview appears in the bottom-right corner. Drag it into
+any application that accepts files. It fades out after a few seconds, stays while
+the pointer is on it, and disappears when you start another capture.
+
+The main window shows thumbnails of the last 30 screenshots in
+`~/.cache/xfce-capture/history/`. Double-click one to open it, or right-click it to
+open, copy, upload, or delete it. **Remove from list** (Del) moves the cached copy
+to the trash. **Delete file locally** (Shift+Del) permanently deletes the cached copy
+and the copy in your screenshots folder. Use **History** for the list view or
+**Tools → Clear history** to remove cached copies.
 
 ## Upload destinations
 
@@ -96,16 +107,21 @@ settings at `~/.config/xfce-capture/settings.json` with file permissions
 | Ctrl+C / Ctrl+S | Copy the image / open the PNG save dialog |
 | Tab / Ctrl+A | Return to rectangle selection / select the entire desktop |
 | Ctrl+Z / Ctrl+Y | Undo / redo an annotation |
+| V | Select, move, or resize an annotation |
+| Delete | Remove the selected annotation |
 | R / E / L / A / F | Rectangle / ellipse / line / arrow / freehand |
-| T / N / H | Text / numbered step / highlight |
+| T / O / N / H | Text / speech balloon / numbered step / highlight |
 | B / P / M | Blur / pixelate / cursor magnifier |
 | Esc / right-click | Cancel the current drag or close the overlay |
 
 To keep the selection open after every drag, open the gear menu and turn off
 **Run actions on mouse release**.
 
-Some toolbar tools are still disabled, including selecting existing annotations,
-inserting images, stickers, cursor stamps, and the smart eraser.
+A new annotation shows its handles right away. Drag the handle at the tip of a
+speech balloon to point its tail somewhere else. Moving a blur, pixelate, or magnify
+area applies the effect to its new position.
+
+Some toolbar tools are still disabled, including inserting images, stickers, cursor stamps, and the smart eraser.
 
 ## License and credits
 

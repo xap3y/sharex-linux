@@ -3,6 +3,7 @@ mod dashboard;
 mod destinations;
 mod editor;
 mod screen;
+mod toast;
 mod tray;
 mod ui;
 mod uploader;
@@ -26,6 +27,7 @@ fn main() -> glib::ExitCode {
     for (name, description) in [
         ("region", "Capture a region"),
         ("fullscreen", "Capture the entire desktop"),
+        ("tray", "Start in the panel without opening the window"),
     ] {
         app.add_main_option(
             name,
@@ -55,8 +57,15 @@ fn main() -> glib::ExitCode {
         let options = command.options_dict();
         let region = options.contains("region");
         let fullscreen = options.contains("fullscreen");
-        if (region && fullscreen) || command.arguments().len() > 1 {
-            eprintln!("Usage: xfce-capture [--region | --fullscreen]");
+        let tray = options.contains("tray");
+        if [region, fullscreen, tray]
+            .iter()
+            .filter(|&&set| set)
+            .count()
+            > 1
+            || command.arguments().len() > 1
+        {
+            eprintln!("Usage: xfce-capture [--region | --fullscreen | --tray]");
             return glib::ExitCode::FAILURE;
         }
         if dashboard.get().is_none() {
@@ -73,6 +82,8 @@ fn main() -> glib::ExitCode {
             "region"
         } else if fullscreen {
             "fullscreen"
+        } else if tray {
+            "tray"
         } else {
             "dashboard"
         };

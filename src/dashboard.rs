@@ -10,7 +10,7 @@ use crate::actions::{self, Settings};
 use crate::destinations;
 use crate::screen::Result;
 use crate::uploader::Host;
-use crate::{tray, ui};
+use crate::{toast, tray, ui};
 
 pub struct Dashboard {
     pub(crate) window: gtk::ApplicationWindow,
@@ -27,7 +27,10 @@ pub struct Dashboard {
     capturing: Cell<bool>,
     updating: Cell<bool>,
     checks: Vec<gtk::CheckButton>,
+    toast: glib::WeakRef<gtk::Window>,
 }
+
+const THUMBNAIL: (i32, i32) = (196, 128);
 
 fn heading(text: &str) -> gtk::Label {
     let label = gtk::Label::new(Some(text));
@@ -88,16 +91,27 @@ fn option(menu: &gtk::Box, label: &str) -> gtk::Button {
     let button = gtk::Button::builder()
         .child(&gtk::Label::builder().label(label).xalign(0.0).build())
         .build();
-    button.connect_clicked(|button| {
-        if let Some(popover) = button
-            .ancestor(gtk::Popover::static_type())
-            .and_downcast::<gtk::Popover>()
-        {
-            popover.popdown();
-        }
-    });
+    button.connect_clicked(dismiss_menus);
     menu.append(&button);
     button
+}
+
+fn dismiss_menus(button: &gtk::Button) {
+    let mut widget = button.parent();
+    while let Some(current) = widget {
+        if let Some(popover) = current.downcast_ref::<gtk::Popover>() {
+            popover.popdown();
+        }
+        widget = current.parent();
+    }
+}
+
+fn open_url(url: &str) {
+    gtk::UriLauncher::new(url).launch(None::<&gtk::Window>, gio::Cancellable::NONE, |result| {
+        if let Err(error) = result {
+            eprintln!("Cannot open URL: {error}");
+        }
+    });
 }
 
 impl Dashboard {
@@ -242,13 +256,17 @@ impl Dashboard {
         stack.add_named(&split, Some("list"));
         let gallery = gtk::FlowBox::new();
         gallery.set_valign(gtk::Align::Start);
-        gallery.set_selection_mode(gtk::SelectionMode::None);
-        gallery.set_min_children_per_line(1);
+        gallery.add_css_class("gallery");
+        gallery.set_activate_on_single_click(false);
+        gallery.set_homogeneous(true);
+        gallery.set_row_spacing(6);
+        gallery.set_column_spacing(6);
         let grid = gtk::ScrolledWindow::builder()
             .child(&gallery)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         stack.add_named(&grid, Some("grid"));
+        stack.set_visible_child(&grid);
         let empty = gtk::Box::new(Orientation::Vertical, 12);
         empty.set_halign(gtk::Align::Center);
         empty.set_valign(gtk::Align::Center);
@@ -284,6 +302,7 @@ impl Dashboard {
             capturing: Cell::new(false),
             updating: Cell::new(false),
             checks: checks.into(),
+            toast: glib::WeakRef::new(),
         });
         dashboard.sync_settings(true);
         dashboard.bind(app);
@@ -347,6 +366,12 @@ impl Dashboard {
                 let files = view.files.borrow();
                 let file = row.and_then(|row| files.get(row.index() as usize));
                 view.preview.set_filename(file);
+                drop(files);
+                if let Some(row) = row
+                    && let Some(tile) = view.gallery.child_at_index(row.index())
+                {
+                    view.gallery.select_child(&tile);
+                }
             }
         });
         let weak = Rc::downgrade(&dashboard);
@@ -356,24 +381,225 @@ impl Dashboard {
             }
         });
         let weak = Rc::downgrade(&dashboard);
+        dashboard
+            .gallery
+            .connect_selected_children_changed(move |gallery| {
+                if let Some(view) = weak.upgrade()
+                    && let Some(tile) = gallery.selected_children().first()
+                {
+                    view.history
+                        .select_row(view.history.row_at_index(tile.index()).as_ref());
+                }
+            });
+        let weak = Rc::downgrade(&dashboard);
+        dashboard.gallery.connect_child_activated(move |_, _| {
+            if let Some(view) = weak.upgrade() {
+                view.file_action("open");
+            }
+        });
+        dashboard.bind_context_menu();
+        let weak = Rc::downgrade(&dashboard);
         clear.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
-                view.confirm(
-                    "Clear cached screenshots and links? Saved files will be kept.",
-                    "Clear",
-                    move |view| {
-                        let result = actions::clear_history(0);
-                        view.refresh();
-                        view.report(result, "History cleared");
-                    },
-                );
+                view.clear_history();
             }
         });
         dashboard
     }
 
+    fn clear_history(self: &Rc<Self>) {
+        self.confirm(
+            "Clear cached screenshots and links? Saved files will be kept.",
+            "Clear",
+            move |view| {
+                let result = actions::clear_history(0);
+                view.refresh();
+                view.report(result, "History cleared");
+            },
+        );
+    }
+
+    fn bind_context_menu(self: &Rc<Self>) {
+        for list in [
+            self.gallery.upcast_ref::<gtk::Widget>(),
+            self.history.upcast_ref(),
+        ] {
+            let click = gtk::GestureClick::new();
+            click.set_button(gdk::BUTTON_SECONDARY);
+            let weak = Rc::downgrade(self);
+            click.connect_pressed(move |click, _, x, y| {
+                let (Some(view), Some(list)) = (weak.upgrade(), click.widget()) else {
+                    return;
+                };
+                let row = if list == view.gallery {
+                    view.gallery
+                        .child_at_pos(x as i32, y as i32)
+                        .and_then(|tile| view.history.row_at_index(tile.index()))
+                } else {
+                    view.history.row_at_y(y as i32)
+                };
+                let point = gtk::graphene::Point::new(x as f32, y as f32);
+                if let Some(row) = row
+                    && let Some(point) = list.compute_point(&view.stack, &point)
+                {
+                    view.history.select_row(Some(&row));
+                    view.context_menu(point.x() as i32, point.y() as i32);
+                }
+            });
+            list.add_controller(click);
+        }
+
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let Some(view) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            let ctrl = modifiers.contains(gdk::ModifierType::CONTROL_MASK);
+            let shift = modifiers.contains(gdk::ModifierType::SHIFT_MASK);
+            view.file_action(match (ctrl, shift, key.to_lower()) {
+                (true, false, gdk::Key::u) => "upload",
+                (true, false, gdk::Key::c) => "image",
+                (false, false, gdk::Key::Delete) => "remove",
+                (false, true, gdk::Key::Delete) => "delete",
+                _ => return glib::Propagation::Proceed,
+            });
+            glib::Propagation::Stop
+        });
+        self.window.add_controller(keys);
+    }
+
+    fn context_menu(self: &Rc<Self>, x: i32, y: i32) {
+        let popover = gtk::Popover::new();
+        popover.set_has_arrow(false);
+        popover.set_position(gtk::PositionType::Bottom);
+        popover.set_halign(gtk::Align::Start);
+        popover.set_pointing_to(Some(&gdk::Rectangle::new(x, y, 1, 1)));
+        popover.set_parent(&self.stack);
+        let options = gtk::Box::new(Orientation::Vertical, 0);
+        options.add_css_class("options");
+        popover.set_child(Some(&options));
+
+        let add = |menu: &gtk::Box, label: &str, icon: &[u8], shortcut: &str, action| {
+            let button = command(menu, label, icon);
+            if !shortcut.is_empty() {
+                let hint = gtk::Label::new(Some(shortcut));
+                hint.add_css_class("shortcut");
+                button
+                    .child()
+                    .and_downcast::<gtk::Box>()
+                    .expect("menu item box")
+                    .append(&hint);
+            }
+            button.connect_clicked(dismiss_menus);
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.file_action(action);
+                }
+            });
+            button
+        };
+        let uploaded = self
+            .selected_file()
+            .is_some_and(|file| file.with_extension("url").exists());
+        let open = menu(&options, "Open", art!("legacy/folder-open-image"));
+        add(&open, "File", art!("legacy/monitor-image"), "", "open");
+        add(
+            &open,
+            "Folder",
+            art!("legacy/folder-open-image"),
+            "",
+            "folder",
+        );
+        add(&open, "URL", art!("menu/drive-globe"), "", "open-url").set_sensitive(uploaded);
+        let copy = menu(&options, "Copy", art!("legacy/clipboard"));
+        add(
+            &copy,
+            "Image",
+            art!("legacy/monitor-image"),
+            "Ctrl+C",
+            "image",
+        );
+        add(&copy, "File", art!("legacy/disk-black"), "", "file");
+        add(
+            &copy,
+            "File path",
+            art!("legacy/folder-open-image"),
+            "",
+            "path",
+        );
+        add(&copy, "URL", art!("menu/drive-globe"), "", "url").set_sensitive(uploaded);
+        add(
+            &options,
+            "Upload",
+            art!("menu/arrow-090"),
+            "Ctrl+U",
+            "upload",
+        );
+        add(
+            &options,
+            "Remove from list",
+            art!("legacy/cross"),
+            "Del",
+            "remove",
+        );
+        add(
+            &options,
+            "Delete file locally…",
+            art!("legacy/disk-black"),
+            "Shift+Del",
+            "delete",
+        );
+        add(
+            &options,
+            "Clear history…",
+            art!("legacy/eraser"),
+            "",
+            "clear",
+        );
+        options.append(&gtk::Separator::new(Orientation::Horizontal));
+        if self.stack.visible_child_name().as_deref() == Some("list") {
+            let icon = art!("menu/application-icon-large");
+            add(&options, "Switch to thumbnail view", icon, "", "grid");
+        } else {
+            let icon = art!("menu/application-blog");
+            add(&options, "Switch to list view", icon, "", "list");
+        }
+
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || popover.unparent());
+        });
+        popover.popup();
+    }
+
+    fn selected_file(&self) -> Option<std::path::PathBuf> {
+        let row = self.history.selected_row()?;
+        self.files.borrow().get(row.index() as usize).cloned()
+    }
+
+    fn delete_local(self: &Rc<Self>, file: std::path::PathBuf) {
+        let name = file.file_name().unwrap_or_default().to_owned();
+        let saved = self.settings.borrow().folder.join(&name);
+        self.confirm(
+            &format!("Permanently delete {}?", name.to_string_lossy()),
+            "Delete",
+            move |view| {
+                let result = [&saved, &file, &file.with_extension("url")]
+                    .into_iter()
+                    .try_for_each(|path| match std::fs::remove_file(path) {
+                        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+                        _ => Ok(()),
+                    });
+                view.refresh();
+                view.report(result.map_err(Into::into), "Screenshot deleted");
+            },
+        );
+    }
+
     fn bind(self: &Rc<Self>, app: &gtk::Application) {
-        for name in ["dashboard", "region", "fullscreen", "quit"] {
+        for name in ["dashboard", "tray", "region", "fullscreen", "quit"] {
             let action = gio::SimpleAction::new(name, None);
             let weak = Rc::downgrade(self);
             let application = app.downgrade();
@@ -383,6 +609,7 @@ impl Dashboard {
                 };
                 match name {
                     "dashboard" => view.open(&app),
+                    "tray" => view.start_tray(&app, true),
                     "quit" => app.quit(),
                     _ => view.capture(&app, name == "fullscreen"),
                 }
@@ -536,9 +763,16 @@ impl Dashboard {
         if self.capturing.get() {
             return;
         }
+        self.start_tray(app, false);
+        self.window.present();
+        self.refresh();
+    }
+
+    fn start_tray(&self, app: &gtk::Application, wait_for_panel: bool) {
+        // The attached window keeps the application running while it is hidden.
         self.window.set_application(Some(app));
         if self.tray.borrow().is_none() {
-            match tray::start() {
+            match tray::start(wait_for_panel) {
                 Ok(handle) => {
                     self.window.set_hide_on_close(true);
                     self.tray.replace(Some(handle));
@@ -546,8 +780,6 @@ impl Dashboard {
                 Err(error) => self.message(&format!("Panel icon unavailable: {error}")),
             }
         }
-        self.window.present();
-        self.refresh();
     }
 
     fn capture(self: &Rc<Self>, app: &gtk::Application, fullscreen: bool) {
@@ -558,10 +790,15 @@ impl Dashboard {
         if visible {
             self.window.set_visible(false);
         }
+        // The previous preview must be off the screen before the next capture.
+        let toast = self.toast.upgrade();
+        if let Some(toast) = &toast {
+            toast.close();
+        }
         let hold = app.hold();
         let app = app.clone();
         let state = self.clone();
-        let delay = if visible { 160 } else { 0 };
+        let delay = if visible || toast.is_some() { 160 } else { 0 };
         glib::timeout_add_local_once(Duration::from_millis(delay), move || {
             let handler = state.clone();
             let completed = Box::new(move |result| handler.process(result));
@@ -607,6 +844,14 @@ impl Dashboard {
             })
             .ok();
         self.refresh();
+        if let Some(file) = &cached
+            && let Some(app) = gio::Application::default().and_downcast::<gtk::Application>()
+        {
+            match toast::show(&app, &result.image, file) {
+                Ok(window) => self.toast.set(Some(&window)),
+                Err(error) => errors.push(format!("Preview: {error}")),
+            }
+        }
         match result.output {
             ui::Output::Saved(file) => messages.push(file.parse_name().to_string()),
             ui::Output::Copied => messages.push("Image copied".into()),
@@ -684,19 +929,11 @@ impl Dashboard {
             match result {
                 Ok(Ok(upload)) => {
                     let url = upload.url;
-                    if copy_url && let Err(error) = actions::copy_url(&url) {
+                    if copy_url && let Err(error) = actions::copy_text(&url) {
                         state.problem(&format!("Cannot copy upload URL: {error}"));
                     }
                     if open_url {
-                        gtk::UriLauncher::new(&url).launch(
-                            None::<&gtk::Window>,
-                            gio::Cancellable::NONE,
-                            |result| {
-                                if let Err(error) = result {
-                                    eprintln!("Cannot open URL: {error}");
-                                }
-                            },
-                        );
+                        self::open_url(&url);
                     }
                     state.message(&format!("{label}  ·  {url}"));
                     if let Some(file) = cached {
@@ -814,20 +1051,30 @@ impl Dashboard {
     }
 
     fn file_action(self: &Rc<Self>, action: &str) {
-        let Some(row) = self.history.selected_row() else {
+        let Some(file) = self.selected_file() else {
             self.message("Select a screenshot first.");
             return;
         };
-        let file = self.files.borrow()[row.index() as usize].clone();
         let result = match action {
             "open" => return self.launch(&file),
+            "folder" => return self.launch(file.parent().unwrap_or(&file)),
+            "clear" => return self.clear_history(),
+            "grid" | "list" => return self.show_mode(action),
+            "delete" => return self.delete_local(file),
+            "remove" => {
+                let result = actions::forget(&file);
+                self.refresh();
+                return self.report(result, "Moved to trash");
+            }
+            "path" => actions::copy_text(&file.to_string_lossy()),
             "upload" => return self.upload_file(&file, true),
             "file" => actions::copy(None, Some(&file)),
             "image" => std::fs::read(&file)
                 .map_err(Into::into)
                 .and_then(|bytes| actions::copy(Some(&bytes), None)),
             _ => match std::fs::read_to_string(file.with_extension("url")) {
-                Ok(url) => actions::copy_url(&url),
+                Ok(url) if action == "open-url" => return open_url(&url),
+                Ok(url) => actions::copy_text(&url),
                 Err(_) => Err("This screenshot has no upload URL.".into()),
             },
         };
@@ -879,14 +1126,14 @@ impl Dashboard {
                 return;
             }
         };
-        let grid = self.stack.visible_child_name().as_deref() == Some("grid");
+        let list = self.stack.visible_child_name().as_deref() == Some("list");
         while let Some(row) = self.history.row_at_index(0) {
             self.history.remove(&row);
         }
         while let Some(child) = self.gallery.child_at_index(0) {
             self.gallery.remove(&child);
         }
-        for (index, file) in files.iter().enumerate() {
+        for file in &files {
             let line = gtk::Box::new(Orientation::Horizontal, 0);
             let name = file.file_name().unwrap_or_default().to_string_lossy();
             let url = std::fs::read_to_string(file.with_extension("url")).unwrap_or_default();
@@ -909,30 +1156,29 @@ impl Dashboard {
             }
             self.history.append(&line);
             let preview = gtk::Picture::new();
-            preview.set_size_request(155, 102);
-            if let Ok(image) = gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(file, 155, 102, true) {
+            preview.set_size_request(THUMBNAIL.0, THUMBNAIL.1);
+            if let Ok(image) =
+                gtk::gdk_pixbuf::Pixbuf::from_file_at_scale(file, THUMBNAIL.0, THUMBNAIL.1, true)
+            {
                 preview.set_pixbuf(Some(&image));
             }
-            let tile = gtk::Button::builder()
-                .child(&preview)
-                .tooltip_text(name.as_ref())
+            let title = gtk::Label::builder()
+                .label(name.as_ref())
+                .max_width_chars(1)
+                .hexpand(true)
+                .ellipsize(gtk::pango::EllipsizeMode::Middle)
                 .build();
-            let history = self.history.downgrade();
-            let stack = self.stack.downgrade();
-            tile.connect_clicked(move |_| {
-                if let Some(history) = history.upgrade()
-                    && let Some(stack) = stack.upgrade()
-                {
-                    history.select_row(history.row_at_index(index as i32).as_ref());
-                    stack.set_visible_child_name("list");
-                }
-            });
+            title.add_css_class("tile-name");
+            let tile = gtk::Box::new(Orientation::Vertical, 0);
+            tile.set_tooltip_text(Some(name.as_ref()));
+            tile.append(&title);
+            tile.append(&preview);
             self.gallery.insert(&tile, -1);
         }
         self.files.replace(files);
         self.history
             .select_row(self.history.row_at_index(0).as_ref());
-        self.show_mode(if grid { "grid" } else { "list" });
+        self.show_mode(if list { "list" } else { "grid" });
     }
 
     fn report(&self, result: Result<()>, success: &str) {

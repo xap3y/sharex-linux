@@ -86,6 +86,7 @@ pub enum Tool {
     Pixelate,
     MagnifyArea,
     Spotlight,
+    Select,
 }
 
 impl Tool {
@@ -136,8 +137,9 @@ impl SelectionMask {
     }
 }
 
-pub const TOOLS: [(Tool, &str, char); 14] = [
+pub const TOOLS: [(Tool, &str, char); 15] = [
     (Tool::Region, "Rectangle region", '\t'),
+    (Tool::Select, "Select and move", 'v'),
     (Tool::Rectangle, "Rectangle", 'r'),
     (Tool::Ellipse, "Ellipse", 'e'),
     (Tool::Line, "Line", 'l'),
@@ -153,10 +155,29 @@ pub const TOOLS: [(Tool, &str, char); 14] = [
     (Tool::Spotlight, "Spotlight", 's'),
 ];
 
+/// The part of an annotation being dragged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Grip {
+    Move,
+    Start,
+    End,
+    Tail,
+    /// Horizontal and vertical side: -1 is left/top, 0 is neither, 1 is right/bottom.
+    Side(i8, i8),
+}
+
+const GRIP_RADIUS: f64 = 7.0;
+
+fn shifted(point: Point, (dx, dy): Point) -> Point {
+    (point.0 + dx, point.1 + dy)
+}
+
+#[derive(Clone)]
 pub struct Mark {
     tool: Tool,
     pub start: Point,
     end: Point,
+    tail: Point,
     points: Vec<Point>,
     color: RGBA,
     width: f64,
@@ -177,6 +198,199 @@ impl Mark {
             self.tool,
             Tool::Text | Tool::TextBackground | Tool::SpeechBalloon
         )
+    }
+
+    fn has_patch(&self) -> bool {
+        matches!(self.tool, Tool::Blur | Tool::Pixelate | Tool::MagnifyArea)
+    }
+
+    fn font_size(&self) -> f64 {
+        if self.tool == Tool::Step {
+            15.0 + self.width
+        } else {
+            15.0 + self.width * 2.0
+        }
+    }
+
+    fn text_extents(&self, cr: &Context) -> Result<cairo::TextExtents, cairo::Error> {
+        cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
+        cr.set_font_size(self.font_size());
+        cr.text_extents(&self.text)
+    }
+
+    fn step_radius(&self, extents: &cairo::TextExtents) -> f64 {
+        (extents.width() / 2.0 + 7.0).max(self.font_size() * 0.72)
+    }
+
+    /// Grows a new balloon to fit its text and points the tail below it, or above
+    /// it when there is no room.
+    fn fit_balloon(&mut self, cr: &Context, image: Region) -> Result<(), cairo::Error> {
+        let region = Region::between(self.start, self.end);
+        let width = f64::from(region.width).max(self.text_extents(cr)?.x_advance() + 24.0);
+        let height = f64::from(region.height).max(self.font_size() + 16.0);
+        self.start = (region.x.into(), region.y.into());
+        self.end = shifted(self.start, (width, height));
+        self.tail = (self.start.0, self.end.1 + 32.0);
+        if self.tail.1 > f64::from(image.height) {
+            self.tail.1 = self.start.1 - 32.0;
+        }
+        Ok(())
+    }
+
+    /// Triangle from the balloon's center to the tip of its tail.
+    fn trace_tail(&self, cr: &Context) {
+        let region = Region::between(self.start, self.end);
+        let center = (
+            f64::from(region.x) + f64::from(region.width) / 2.0,
+            f64::from(region.y) + f64::from(region.height) / 2.0,
+        );
+        let (dx, dy) = (self.tail.0 - center.0, self.tail.1 - center.1);
+        let length = dx.hypot(dy);
+        if length == 0.0 {
+            return;
+        }
+        let half = f64::from(region.width.min(region.height)) * 0.3 / length;
+        cr.move_to(center.0 - dy * half, center.1 + dx * half);
+        cr.line_to(center.0 + dy * half, center.1 - dx * half);
+        cr.line_to(self.tail.0, self.tail.1);
+        cr.close_path();
+    }
+
+    fn trace_stroke(&self, cr: &Context) -> Result<(), cairo::Error> {
+        let region = Region::between(self.start, self.end);
+        match self.tool {
+            Tool::Rectangle => region.trace(cr),
+            Tool::Ellipse if region.width > 0 && region.height > 0 => {
+                SelectionMask::Ellipse.trace(cr, region)?;
+            }
+            Tool::Line | Tool::Arrow => {
+                cr.move_to(self.start.0, self.start.1);
+                cr.line_to(self.end.0, self.end.1);
+            }
+            Tool::Pen | Tool::PenArrow => {
+                cr.move_to(self.start.0, self.start.1);
+                for &(x, y) in &self.points {
+                    cr.line_to(x, y);
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn bounds(&self, cr: &Context) -> Result<Region, cairo::Error> {
+        let (x, y) = self.start;
+        Ok(match self.tool {
+            Tool::Step => {
+                let radius = self.step_radius(&self.text_extents(cr)?);
+                Region::between((x - radius, y - radius), (x + radius, y + radius))
+            }
+            Tool::Text | Tool::TextBackground => {
+                let padding = if self.tool == Tool::Text { 0.0 } else { 16.0 };
+                let width = self.text_extents(cr)?.x_advance() + padding;
+                Region::between(self.start, (x + width, y + self.font_size() + 12.0))
+            }
+            Tool::Pen | Tool::PenArrow => {
+                let (min, max) =
+                    self.points
+                        .iter()
+                        .fold((self.start, self.start), |(min, max), &(x, y)| {
+                            ((min.0.min(x), min.1.min(y)), (max.0.max(x), max.1.max(y)))
+                        });
+                Region::between(min, max)
+            }
+            _ => Region::between(self.start, self.end),
+        })
+    }
+
+    fn hit(&self, cr: &Context, point: Point) -> Result<bool, cairo::Error> {
+        cr.new_path();
+        Ok(match self.tool {
+            Tool::Rectangle
+            | Tool::Ellipse
+            | Tool::Line
+            | Tool::Arrow
+            | Tool::Pen
+            | Tool::PenArrow => {
+                self.trace_stroke(cr)?;
+                cr.set_line_width(self.width.max(12.0));
+                cr.in_stroke(point.0, point.1)?
+            }
+            Tool::SpeechBalloon => {
+                self.trace_tail(cr);
+                cr.in_fill(point.0, point.1)? || self.bounds(cr)?.contains(point)
+            }
+            _ => self.bounds(cr)?.contains(point),
+        })
+    }
+
+    fn grips(&self) -> Vec<(Grip, Point)> {
+        match self.tool {
+            Tool::Line | Tool::Arrow => vec![(Grip::Start, self.start), (Grip::End, self.end)],
+            Tool::Rectangle
+            | Tool::Ellipse
+            | Tool::SpeechBalloon
+            | Tool::Highlight
+            | Tool::Blur
+            | Tool::Pixelate
+            | Tool::MagnifyArea
+            | Tool::Spotlight => {
+                let region = Region::between(self.start, self.end);
+                let mut grips = Vec::with_capacity(9);
+                if self.tool == Tool::SpeechBalloon {
+                    grips.push((Grip::Tail, self.tail));
+                }
+                for (h, v) in [
+                    (-1, -1),
+                    (1, -1),
+                    (1, 1),
+                    (-1, 1),
+                    (0, -1),
+                    (1, 0),
+                    (0, 1),
+                    (-1, 0),
+                ] {
+                    let x = f64::from(region.x) + f64::from(region.width) * f64::from(h + 1) / 2.0;
+                    let y = f64::from(region.y) + f64::from(region.height) * f64::from(v + 1) / 2.0;
+                    grips.push((Grip::Side(h, v), (x, y)));
+                }
+                grips
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn adjusted(&self, grip: Grip, delta: Point) -> Self {
+        let mut mark = self.clone();
+        match grip {
+            Grip::Move => {
+                mark.start = shifted(self.start, delta);
+                mark.end = shifted(self.end, delta);
+                mark.tail = shifted(self.tail, delta);
+                for point in &mut mark.points {
+                    *point = shifted(*point, delta);
+                }
+            }
+            Grip::Start => mark.start = shifted(self.start, delta),
+            Grip::End => mark.end = shifted(self.end, delta),
+            Grip::Tail => mark.tail = shifted(self.tail, delta),
+            Grip::Side(h, v) => {
+                let region = Region::between(self.start, self.end);
+                mark.start = (region.x.into(), region.y.into());
+                mark.end = (region.right().into(), region.bottom().into());
+                match h {
+                    -1 => mark.start.0 += delta.0,
+                    1 => mark.end.0 += delta.0,
+                    _ => {}
+                }
+                match v {
+                    -1 => mark.start.1 += delta.1,
+                    1 => mark.end.1 += delta.1,
+                    _ => {}
+                }
+            }
+        }
+        mark
     }
 
     fn draw_arrow(&self, cr: &Context, start: Point) -> Result<(), cairo::Error> {
@@ -205,37 +419,15 @@ impl Mark {
         cr.set_line_join(cairo::LineJoin::Round);
 
         match self.tool {
-            Tool::Rectangle => {
-                region.trace(cr);
-                cr.stroke()?;
-            }
-            Tool::Ellipse => {
-                let (rx, ry) = (
-                    f64::from(region.width) / 2.0,
-                    f64::from(region.height) / 2.0,
-                );
-                if rx > 0.0 && ry > 0.0 {
-                    cr.save()?;
-                    cr.translate(f64::from(region.x) + rx, f64::from(region.y) + ry);
-                    cr.scale(rx, ry);
-                    cr.arc(0.0, 0.0, 1.0, 0.0, std::f64::consts::TAU);
-                    cr.restore()?;
-                    cr.stroke()?;
-                }
-            }
-            Tool::Line | Tool::Arrow => {
-                cr.move_to(x, y);
-                cr.line_to(end_x, end_y);
+            Tool::Rectangle | Tool::Ellipse | Tool::Line | Tool::Arrow => {
+                self.trace_stroke(cr)?;
                 cr.stroke()?;
                 if self.tool == Tool::Arrow {
                     self.draw_arrow(cr, self.start)?;
                 }
             }
             Tool::Pen | Tool::PenArrow => {
-                cr.move_to(x, y);
-                for &(x, y) in &self.points {
-                    cr.line_to(x, y);
-                }
+                self.trace_stroke(cr)?;
                 cr.stroke()?;
                 if self.tool == Tool::PenArrow
                     && let Some(&start) = self
@@ -247,35 +439,34 @@ impl Mark {
                     self.draw_arrow(cr, start)?;
                 }
             }
-            Tool::Text | Tool::TextBackground | Tool::SpeechBalloon | Tool::Step => {
-                let step = self.tool == Tool::Step;
-                let size = if step {
-                    15.0 + self.width
-                } else {
-                    15.0 + self.width * 2.0
-                };
-                cr.select_font_face("Sans", cairo::FontSlant::Normal, cairo::FontWeight::Bold);
-                cr.set_font_size(size);
-                let extents = cr.text_extents(&self.text)?;
-                if step {
-                    let radius = (extents.width() / 2.0 + 7.0).max(size * 0.72);
-                    cr.arc(x, y, radius, 0.0, std::f64::consts::TAU);
+            Tool::SpeechBalloon => {
+                region.trace(cr);
+                cr.fill()?;
+                self.trace_tail(cr);
+                cr.fill()?;
+                let extents = self.text_extents(cr)?;
+                let font = cr.font_extents()?;
+                cr.set_source_rgb(1.0, 1.0, 1.0);
+                cr.move_to(
+                    f64::from(region.x) + (f64::from(region.width) - extents.x_advance()) / 2.0,
+                    f64::from(region.y)
+                        + (f64::from(region.height) + font.ascent() - font.descent()) / 2.0,
+                );
+                cr.show_text(&self.text)?;
+            }
+            Tool::Text | Tool::TextBackground | Tool::Step => {
+                let size = self.font_size();
+                let extents = self.text_extents(cr)?;
+                if self.tool == Tool::Step {
+                    cr.arc(x, y, self.step_radius(&extents), 0.0, std::f64::consts::TAU);
                     cr.fill()?;
                     cr.set_source_rgb(1.0, 1.0, 1.0);
                     cr.move_to(
                         x - extents.width() / 2.0 - extents.x_bearing(),
                         y - extents.height() / 2.0 - extents.y_bearing(),
                     );
-                } else if matches!(self.tool, Tool::TextBackground | Tool::SpeechBalloon) {
-                    let width = extents.x_advance() + 16.0;
-                    let height = size + 12.0;
-                    cr.rectangle(x, y, width, height);
-                    if self.tool == Tool::SpeechBalloon {
-                        cr.move_to(x + 9.0, y + height);
-                        cr.line_to(x + 21.0, y + height);
-                        cr.line_to(x + 6.0, y + height + 12.0);
-                        cr.close_path();
-                    }
+                } else if self.tool == Tool::TextBackground {
+                    cr.rectangle(x, y, extents.x_advance() + 16.0, size + 12.0);
                     cr.fill()?;
                     cr.set_source_rgb(1.0, 1.0, 1.0);
                     cr.move_to(x + 8.0, y + size + 4.0);
@@ -313,7 +504,7 @@ impl Mark {
                 }
                 cr.restore()?;
             }
-            Tool::Region | Tool::RegionEllipse | Tool::RegionFreehand => {}
+            Tool::Region | Tool::RegionEllipse | Tool::RegionFreehand | Tool::Select => {}
         }
         Ok(())
     }
@@ -333,7 +524,10 @@ pub struct Editor {
     pub width: f64,
     pub pending: Option<Mark>,
     marks: Vec<Mark>,
-    redo: Vec<Mark>,
+    selected: Option<usize>,
+    before_edit: Vec<Mark>,
+    undo: Vec<Vec<Mark>>,
+    redo: Vec<Vec<Mark>>,
 }
 
 impl Editor {
@@ -353,6 +547,9 @@ impl Editor {
             width: 3.0,
             pending: None,
             marks: Vec::new(),
+            selected: None,
+            before_edit: Vec::new(),
+            undo: Vec::new(),
             redo: Vec::new(),
         }
     }
@@ -367,16 +564,20 @@ impl Editor {
                 .marks
                 .iter()
                 .filter(|mark| mark.tool == Tool::Step)
-                .count()
+                .filter_map(|mark| mark.text.parse::<usize>().ok())
+                .max()
+                .unwrap_or(0)
                 + 1)
             .to_string()
         } else {
             String::new()
         };
+        self.selected = None;
         self.pending = Some(Mark {
             tool: self.tool,
             start: point,
             end: point,
+            tail: point,
             points: vec![point],
             color: self.color,
             width: self.width,
@@ -389,45 +590,152 @@ impl Editor {
         if mark.requires_text() && mark.text.trim().is_empty() {
             return Ok(());
         }
-        if matches!(mark.tool, Tool::Blur | Tool::Pixelate | Tool::MagnifyArea) {
+        if mark.has_patch() {
             let region = Region::between(mark.start, mark.end);
             if region.width == 0 || region.height == 0 {
                 return Ok(());
             }
-            let source = self.render(region)?;
-            mark.patch = Some(filtered_patch(&source, mark.tool)?);
         }
+        if mark.tool == Tool::SpeechBalloon {
+            mark.fit_balloon(&Context::new(&self.image)?, self.bounds())?;
+        }
+        let select = !matches!(mark.tool, Tool::Pen | Tool::PenArrow);
+        self.checkpoint(self.marks.clone());
         self.marks.push(mark);
-        self.redo.clear();
+        let index = self.marks.len() - 1;
+        self.selected = select.then_some(index);
+        self.refresh_patches(index)
+    }
+
+    /// Blur, pixelate and magnify show what lies beneath them, so every one at or
+    /// above a changed annotation has to be rendered again.
+    fn refresh_patches(&mut self, from: usize) -> crate::screen::Result<()> {
+        for index in from..self.marks.len() {
+            let mark = &self.marks[index];
+            if !mark.has_patch() {
+                continue;
+            }
+            let region = Region::between(mark.start, mark.end);
+            let patch = if region.width == 0 || region.height == 0 {
+                None
+            } else {
+                let source = self.render(region, &self.marks[..index])?;
+                Some(filtered_patch(&source, mark.tool)?)
+            };
+            self.marks[index].patch = patch;
+        }
         Ok(())
     }
 
+    fn checkpoint(&mut self, marks: Vec<Mark>) {
+        self.undo.push(marks);
+        self.redo.clear();
+    }
+
     pub fn undo(&mut self) {
-        if let Some(mark) = self.marks.pop() {
-            self.redo.push(mark);
+        if let Some(marks) = self.undo.pop() {
+            self.redo.push(std::mem::replace(&mut self.marks, marks));
+            self.selected = None;
         }
     }
 
     pub fn redo(&mut self) {
-        if let Some(mark) = self.redo.pop() {
-            self.marks.push(mark);
+        if let Some(marks) = self.redo.pop() {
+            self.undo.push(std::mem::replace(&mut self.marks, marks));
+            self.selected = None;
         }
     }
 
-    fn draw_image(&self, cr: &Context) -> Result<(), cairo::Error> {
+    pub fn deselect(&mut self) {
+        self.selected = None;
+    }
+
+    pub fn delete_selected(&mut self) -> crate::screen::Result<()> {
+        let Some(index) = self.selected.take() else {
+            return Ok(());
+        };
+        self.checkpoint(self.marks.clone());
+        self.marks.remove(index);
+        self.refresh_patches(index)
+    }
+
+    /// Finds the annotation and grip under the pointer. Drawing tools only reach the
+    /// annotation they just created, so new shapes can still start on top of others.
+    pub fn grip_at(&self, point: Point) -> Result<Option<(usize, Grip)>, cairo::Error> {
+        if self.tool.is_region() {
+            return Ok(None);
+        }
+        let cr = Context::new(&self.image)?;
+        if let Some(index) = self.selected {
+            let mark = &self.marks[index];
+            if let Some((grip, _)) = mark
+                .grips()
+                .into_iter()
+                .find(|(_, (x, y))| (point.0 - x).hypot(point.1 - y) <= GRIP_RADIUS + 2.0)
+            {
+                return Ok(Some((index, grip)));
+            }
+            if mark.hit(&cr, point)? {
+                return Ok(Some((index, Grip::Move)));
+            }
+        }
+        if self.tool != Tool::Select {
+            return Ok(None);
+        }
+        for (index, mark) in self.marks.iter().enumerate().rev() {
+            if mark.hit(&cr, point)? {
+                return Ok(Some((index, Grip::Move)));
+            }
+        }
+        // Outlines win over interiors, so shapes inside a frame stay reachable.
+        Ok(self
+            .marks
+            .iter()
+            .rposition(|mark| {
+                matches!(mark.tool, Tool::Rectangle | Tool::Ellipse)
+                    && Region::between(mark.start, mark.end).contains(point)
+            })
+            .map(|index| (index, Grip::Move)))
+    }
+
+    pub fn begin_edit(&mut self, index: usize) {
+        self.selected = Some(index);
+        self.before_edit = self.marks.clone();
+    }
+
+    pub fn edit(&mut self, grip: Grip, delta: Point) -> crate::screen::Result<()> {
+        let Some(index) = self.selected else {
+            return Ok(());
+        };
+        self.marks[index] = self.before_edit[index].adjusted(grip, delta);
+        self.refresh_patches(index)
+    }
+
+    pub fn finish_edit(&mut self, changed: bool) {
+        let before = std::mem::take(&mut self.before_edit);
+        if changed {
+            self.checkpoint(before);
+        }
+    }
+
+    pub fn cancel_edit(&mut self) {
+        self.marks = std::mem::take(&mut self.before_edit);
+    }
+
+    fn draw_image(&self, cr: &Context, marks: &[Mark]) -> Result<(), cairo::Error> {
         cr.set_source_surface(&self.image, 0.0, 0.0)?;
         cr.paint()?;
-        for mark in &self.marks {
+        for mark in marks {
             mark.draw(cr)?;
         }
         Ok(())
     }
 
-    fn render(&self, region: Region) -> Result<ImageSurface, cairo::Error> {
+    fn render(&self, region: Region, marks: &[Mark]) -> Result<ImageSurface, cairo::Error> {
         let image = ImageSurface::create(Format::Rgb24, region.width, region.height)?;
         let cr = Context::new(&image)?;
         cr.translate(-f64::from(region.x), -f64::from(region.y));
-        self.draw_image(&cr)?;
+        self.draw_image(&cr, marks)?;
         Ok(image)
     }
 
@@ -435,7 +743,7 @@ impl Editor {
         let Some(region) = self.selection else {
             return Ok(None);
         };
-        let image = self.render(region)?;
+        let image = self.render(region, &self.marks)?;
         let stride = image.stride() as usize;
         let mut pixels = Vec::with_capacity(region.width as usize * region.height as usize * 4);
         image.with_data(|bytes| {
@@ -485,7 +793,7 @@ impl Editor {
     }
 
     pub fn draw_overlay(&self, cr: &Context) -> Result<(), cairo::Error> {
-        self.draw_image(cr)?;
+        self.draw_image(cr, &self.marks)?;
         if let Some(mark) = &self.pending {
             mark.draw(cr)?;
         }
@@ -529,10 +837,34 @@ impl Editor {
                 )?;
             }
         }
+        if let Some(index) = self.selected {
+            self.draw_grips(cr, &self.marks[index])?;
+        }
         if self.magnifier
             && let Some(point) = self.pointer
         {
             self.draw_magnifier(cr, point)?;
+        }
+        Ok(())
+    }
+
+    fn draw_grips(&self, cr: &Context, mark: &Mark) -> Result<(), cairo::Error> {
+        let grips = mark.grips();
+        cr.set_line_width(1.0);
+        if grips.is_empty() {
+            mark.bounds(cr)?.trace(cr);
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.set_dash(&[4.0, 4.0], 0.0);
+            cr.stroke()?;
+            cr.set_dash(&[], 0.0);
+        }
+        for (_, (x, y)) in grips {
+            cr.new_sub_path();
+            cr.arc(x, y, GRIP_RADIUS, 0.0, std::f64::consts::TAU);
+            cr.set_source_rgb(1.0, 1.0, 1.0);
+            cr.fill_preserve()?;
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.5);
+            cr.stroke()?;
         }
         Ok(())
     }
@@ -650,6 +982,157 @@ fn blur_line(input: &[u8], output: &mut [u8], start: usize, step: usize, length:
             output[start + position * step + channel] = (sum / (2 * RADIUS + 1) as u32) as u8;
             sum -= get(position.saturating_sub(RADIUS));
             sum += get((position + RADIUS + 1).min(last));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn editor() -> Editor {
+        let image = ImageSurface::create(Format::Rgb24, 400, 300).unwrap();
+        let cr = Context::new(&image).unwrap();
+        for x in 0..40 {
+            cr.set_source_rgb(f64::from(x) / 40.0, 0.4, 0.2);
+            cr.rectangle(f64::from(x) * 10.0, 0.0, 10.0, 300.0);
+            cr.fill().unwrap();
+        }
+        drop(cr);
+        Editor::new(image, true)
+    }
+
+    fn add(editor: &mut Editor, tool: Tool, start: Point, end: Point, text: &str) {
+        editor.tool = tool;
+        editor.begin_mark(start);
+        let mut mark = editor.pending.take().unwrap();
+        mark.update(end);
+        if mark.requires_text() {
+            mark.text = text.into();
+        }
+        editor.finish_mark(mark).unwrap();
+    }
+
+    fn drag(editor: &mut Editor, from: Point, to: Point) -> Option<Grip> {
+        let (index, grip) = editor.grip_at(from).unwrap()?;
+        editor.begin_edit(index);
+        editor.edit(grip, (to.0 - from.0, to.1 - from.1)).unwrap();
+        editor.finish_edit(from != to);
+        Some(grip)
+    }
+
+    fn pixels(editor: &Editor) -> Vec<u8> {
+        editor
+            .export()
+            .unwrap()
+            .unwrap()
+            .read_pixel_bytes()
+            .to_vec()
+    }
+
+    #[test]
+    fn balloon_tail_box_and_position_are_editable() {
+        let mut editor = editor();
+        add(
+            &mut editor,
+            Tool::SpeechBalloon,
+            (100.0, 100.0),
+            (220.0, 150.0),
+            "TEST",
+        );
+        let original = pixels(&editor);
+        let tail = editor.marks[0].tail;
+        assert_eq!(drag(&mut editor, tail, (350.0, 40.0)), Some(Grip::Tail));
+        assert_eq!(editor.marks[0].tail, (350.0, 40.0));
+        assert_eq!(editor.marks[0].start, (100.0, 100.0));
+
+        editor.tool = Tool::Select;
+        assert_eq!(
+            drag(&mut editor, (130.0, 125.0), (140.0, 145.0)),
+            Some(Grip::Move)
+        );
+        assert_eq!(editor.marks[0].start, (110.0, 120.0));
+        assert_eq!(editor.marks[0].tail, (360.0, 60.0));
+        assert_eq!(
+            drag(&mut editor, (230.0, 170.0), (250.0, 200.0)),
+            Some(Grip::Side(1, 1))
+        );
+        assert_eq!(editor.marks[0].end, (250.0, 200.0));
+
+        for _ in 0..3 {
+            editor.undo();
+        }
+        assert_eq!(pixels(&editor), original);
+        editor.redo();
+        assert_eq!(editor.marks[0].tail, (350.0, 40.0));
+    }
+
+    #[test]
+    fn moved_effects_follow_the_pixels_beneath_them() {
+        for tool in [Tool::MagnifyArea, Tool::Blur, Tool::Pixelate] {
+            let mut moved = editor();
+            add(&mut moved, tool, (20.0, 20.0), (100.0, 80.0), "");
+            moved.tool = Tool::Select;
+            assert_eq!(
+                drag(&mut moved, (50.0, 60.0), (150.0, 160.0)),
+                Some(Grip::Move)
+            );
+            let mut direct = editor();
+            add(&mut direct, tool, (120.0, 120.0), (200.0, 180.0), "");
+            assert_eq!(pixels(&moved), pixels(&direct));
+        }
+    }
+
+    #[test]
+    fn moving_a_mark_updates_effects_above_it_and_cancel_restores() {
+        let mut editor = editor();
+        add(&mut editor, Tool::Step, (60.0, 60.0), (60.0, 60.0), "");
+        add(&mut editor, Tool::Blur, (150.0, 150.0), (250.0, 250.0), "");
+        let before = pixels(&editor);
+        editor.tool = Tool::Select;
+        editor.deselect();
+        let (index, grip) = editor.grip_at((60.0, 60.0)).unwrap().unwrap();
+        editor.begin_edit(index);
+        editor.edit(grip, (140.0, 140.0)).unwrap();
+        assert_ne!(pixels(&editor), before);
+        editor.cancel_edit();
+        assert_eq!(pixels(&editor), before);
+        // Resizing an effect through zero size must not fail.
+        editor.begin_edit(1);
+        editor.edit(Grip::Side(1, 1), (-100.0, -100.0)).unwrap();
+        editor.edit(Grip::Side(1, 1), (-120.0, -120.0)).unwrap();
+        editor.cancel_edit();
+        assert_eq!(pixels(&editor), before);
+    }
+
+    #[test]
+    fn every_annotation_can_be_grabbed_and_deleted() {
+        for (tool, _, _) in TOOLS {
+            if tool.is_region() || tool == Tool::Select {
+                continue;
+            }
+            let mut editor = editor();
+            add(&mut editor, tool, (50.0, 50.0), (150.0, 120.0), "Text");
+            editor.tool = Tool::Select;
+            editor.deselect();
+            let point = if tool == Tool::Step {
+                (50.0, 50.0)
+            } else {
+                (100.0, 85.0)
+            };
+            let point = if tool == Tool::Text {
+                (60.0, 60.0)
+            } else {
+                point
+            };
+            assert_eq!(editor.grip_at((390.0, 290.0)).unwrap(), None, "{tool:?}");
+            assert_eq!(
+                drag(&mut editor, point, (120.0, 95.0)),
+                Some(Grip::Move),
+                "{tool:?}"
+            );
+            editor.delete_selected().unwrap();
+            assert!(editor.marks.is_empty());
         }
     }
 }

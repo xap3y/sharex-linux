@@ -7,7 +7,7 @@ use gtk::glib;
 use gtk::prelude::*;
 use gtk::{Orientation, gio};
 
-use crate::editor::{Editor, Mark, Point, Region, SelectionMask, TOOLS, Tool};
+use crate::editor::{Editor, Grip, Mark, Point, Region, SelectionMask, TOOLS, Tool};
 use crate::screen::{Result, Screen};
 
 pub struct CaptureResult {
@@ -45,6 +45,10 @@ enum Drag {
         previous: Region,
     },
     Draw,
+    Edit {
+        start: Point,
+        grip: Grip,
+    },
 }
 
 struct Capture {
@@ -173,6 +177,9 @@ impl Capture {
         let mut editor = self.editor.borrow_mut();
         editor.tool = tool;
         editor.hover = None;
+        if tool != Tool::Select {
+            editor.deselect();
+        }
         drop(editor);
         for (item, button) in self.tools.borrow().iter() {
             if let Some(button) = button.upgrade() {
@@ -196,7 +203,15 @@ impl Capture {
             return;
         }
         let mut editor = self.editor.borrow_mut();
-        let drag = if !editor.tool.is_region() {
+        let drag = if let Some((index, grip)) = editor.grip_at(point).ok().flatten() {
+            editor.begin_edit(index);
+            Drag::Edit { start: point, grip }
+        } else if editor.tool == Tool::Select {
+            editor.deselect();
+            drop(editor);
+            self.redraw();
+            return;
+        } else if !editor.tool.is_region() {
             editor.begin_mark(point);
             Drag::Draw
         } else if let Some(region) = editor.selection {
@@ -304,7 +319,21 @@ impl Capture {
                     mark.update(point);
                 }
             }
+            Some(Drag::Edit { start, grip }) => {
+                if let Err(error) = editor.edit(grip, (point.0 - start.0, point.1 - start.1)) {
+                    self.message(&format!("Cannot edit annotation: {error}"));
+                }
+            }
             None => {
+                let cursor = match editor.grip_at(point).ok().flatten() {
+                    Some((_, Grip::Move)) => "move",
+                    Some(_) => "pointer",
+                    None if editor.tool == Tool::Select => "default",
+                    None => "crosshair",
+                };
+                if let Some(area) = self.area.upgrade() {
+                    area.set_cursor_from_name(Some(cursor));
+                }
                 editor.hover = if editor.tool.is_region() && editor.selection.is_none() {
                     self.window_at(point)
                 } else {
@@ -358,6 +387,7 @@ impl Capture {
                     }
                 }
             }
+            Drag::Edit { start, .. } => editor.finish_edit(point != start),
             _ => {}
         }
         self.redraw();
@@ -377,6 +407,7 @@ impl Capture {
             Drag::Move { region, .. } => editor.selection = Some(region),
             Drag::Resize { previous, .. } => editor.selection = Some(previous),
             Drag::Draw => editor.pending = None,
+            Drag::Edit { .. } => editor.cancel_edit(),
         }
         drop(editor);
         self.redraw();
@@ -615,6 +646,13 @@ fn attach_input(window: &gtk::Window, area: &gtk::DrawingArea, state: &Rc<Captur
                 drop(editor);
                 capture.redraw();
             }
+            (false, Key::Delete) if capture.drag.get().is_none() => {
+                let result = capture.editor.borrow_mut().delete_selected();
+                if let Err(error) = result {
+                    capture.message(&format!("Cannot delete annotation: {error}"));
+                }
+                capture.redraw();
+            }
             (false, Key::m) => capture.toggle_magnifier(),
             (false, Key::Tab) if !shift && canvas_focused => capture.select_tool(Tool::Region),
             (false, Key::KP_0) => capture.select_tool(Tool::Region),
@@ -700,7 +738,11 @@ fn build_toolbar(state: &Rc<Capture>) -> gtk::Box {
             "Freehand region",
             classic_icon!("layer-shape-polygon"),
         ),
-        (None, "Select annotation", classic_icon!("cursor")),
+        (
+            Some(Tool::Select),
+            "Select and move (V)",
+            classic_icon!("cursor"),
+        ),
         (
             Some(Tool::Rectangle),
             "Rectangle (R)",
