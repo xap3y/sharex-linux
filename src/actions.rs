@@ -122,6 +122,16 @@ pub fn clear_history(keep: usize) -> Result<()> {
     Ok(())
 }
 
+/// Moves a cached screenshot to the trash together with its upload link.
+pub fn forget(file: &Path) -> Result<()> {
+    gio::File::for_path(file).trash(gio::Cancellable::NONE)?;
+    let link = file.with_extension("url");
+    if link.try_exists()? {
+        fs::remove_file(link)?;
+    }
+    Ok(())
+}
+
 pub fn remember(name: &str, data: &[u8]) -> Result<PathBuf> {
     let path = glib::user_cache_dir()
         .join("xfce-capture/history")
@@ -179,8 +189,8 @@ pub fn copy(png: Option<&[u8]>, file: Option<&Path>) -> Result<()> {
     copy_bytes(mime, data)
 }
 
-pub fn copy_url(url: &str) -> Result<()> {
-    copy_bytes("UTF8_STRING", url.as_bytes())
+pub fn copy_text(text: &str) -> Result<()> {
+    copy_bytes("UTF8_STRING", text.as_bytes())
 }
 
 fn copy_bytes(mime: &str, data: &[u8]) -> Result<()> {

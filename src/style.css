@@ -104,7 +104,8 @@
 
 .classic .sidebar > button,
 .classic .sidebar > menubutton > button,
-.classic .options > button {
+.classic .options > button,
+.classic .options > menubutton > button {
     background: transparent;
     border: 1px solid transparent;
     padding: 1px 5px;
@@ -116,6 +117,8 @@
 .classic .sidebar > menubutton > button:hover,
 .classic .sidebar > menubutton > button:checked,
 .classic .options > button:hover,
+.classic .options > menubutton > button:hover,
+.classic .options > menubutton > button:checked,
 .classic .options checkbutton:hover,
 .classic row:hover {
     background: #383b43;
@@ -196,4 +199,47 @@
 
 .classic .quick-actions button {
     min-height: 24px;
+}
+
+.capture-toast {
+    background: #19171a;
+}
+
+.capture-toast picture {
+    border: 1px solid #515158;
+}
+
+.classic .gallery {
+    padding: 6px;
+}
+
+.classic .gallery flowboxchild {
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 0;
+    padding: 0;
+}
+
+.classic .gallery flowboxchild:selected {
+    border: 1px dashed #d0d0d6;
+}
+
+.classic .gallery flowboxchild:focus-visible {
+    outline: 1px solid #84bcff;
+}
+
+.classic .gallery .tile-name {
+    font-weight: bold;
+    padding: 5px 4px;
+}
+
+.classic .gallery picture {
+    background: #1a1a1e;
+    border-top: 1px solid #3a4a63;
+    padding: 6px;
+}
+
+.classic .shortcut {
+    color: #a9a9b2;
+    margin-left: 18px;
 }

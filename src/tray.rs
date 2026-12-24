@@ -49,6 +49,7 @@ impl ksni::Tray for Tray {
     }
 }
 
-pub fn start() -> crate::screen::Result<ksni::blocking::Handle<Tray>> {
-    Ok(Tray.spawn()?)
+/// With `wait_for_panel`, a missing panel is not an error: the icon appears once the panel starts.
+pub fn start(wait_for_panel: bool) -> crate::screen::Result<ksni::blocking::Handle<Tray>> {
+    Ok(Tray.assume_sni_available(wait_for_panel).spawn()?)
 }

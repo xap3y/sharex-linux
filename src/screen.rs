@@ -114,23 +114,8 @@ impl Screen {
     }
 
     pub fn prepare_overlay(&self, window: &gtk::Window) -> Result<()> {
-        WidgetExt::realize(window);
-        let (display, xid) = x11_surface(window)?;
-        display.sync();
-        self.connection
-            .change_window_attributes(xid, &ChangeWindowAttributesAux::new().override_redirect(1))?
-            .check()?;
-        self.connection
-            .configure_window(
-                xid,
-                &ConfigureWindowAux::new()
-                    .x(0)
-                    .y(0)
-                    .width(self.image.width() as u32)
-                    .height(self.image.height() as u32),
-            )?
-            .check()?;
-        Ok(())
+        let area = Region::new(0, 0, self.image.width(), self.image.height());
+        place(&self.connection, window, area)
     }
 
     pub fn focus_overlay(&self, window: &gtk::Window) -> Result<()> {
@@ -144,6 +129,60 @@ impl Screen {
             .check()?;
         Ok(())
     }
+}
+
+/// Takes the window away from the window manager, so it neither moves nor gets focus.
+fn place(connection: &RustConnection, window: &gtk::Window, area: Region) -> Result<()> {
+    WidgetExt::realize(window);
+    let (display, xid) = x11_surface(window)?;
+    display.sync();
+    connection
+        .change_window_attributes(xid, &ChangeWindowAttributesAux::new().override_redirect(1))?
+        .check()?;
+    connection
+        .configure_window(
+            xid,
+            &ConfigureWindowAux::new()
+                .x(area.x)
+                .y(area.y)
+                .width(area.width as u32)
+                .height(area.height as u32),
+        )?
+        .check()?;
+    Ok(())
+}
+
+/// Puts the window at the bottom right of the monitor with the pointer, clear of panels.
+pub fn place_in_corner(window: &gtk::Window) -> Result<()> {
+    const MARGIN: i32 = 12;
+    let (connection, index) = x11rb::connect(None)?;
+    let root = connection.setup().roots[index].root;
+    let pointer = connection.query_pointer(root)?.reply()?;
+    let (x, y) = (i32::from(pointer.root_x), i32::from(pointer.root_y));
+    let monitors: Vec<_> = WidgetExt::display(window)
+        .monitors()
+        .iter::<gtk::gdk::Monitor>()
+        .flatten()
+        .filter_map(|monitor| monitor.downcast::<gdk_x11::X11Monitor>().ok())
+        .collect();
+    let area = monitors
+        .iter()
+        .find(|monitor| monitor.geometry().contains_point(x, y))
+        .or(monitors.first())
+        .ok_or("No monitor found")?
+        .workarea();
+    let (_, width, _, _) = window.measure(gtk::Orientation::Horizontal, -1);
+    let (_, height, _, _) = window.measure(gtk::Orientation::Vertical, width);
+    place(
+        &connection,
+        window,
+        Region::new(
+            area.x() + area.width() - width - MARGIN,
+            area.y() + area.height() - height - MARGIN,
+            width,
+            height,
+        ),
+    )
 }
 
 fn x11_surface(window: &gtk::Window) -> Result<(gtk::gdk::Display, u32)> {
